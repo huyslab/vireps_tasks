@@ -17,7 +17,10 @@ import {
     updateState,
     updateBonusState,
     saveDataREDCap,
-    isTouchDevice } from "@utils/index.js"
+    isTouchDevice,
+    showTaskProgress,
+    updateTaskProgress,
+    completeTaskProgress } from "@utils/index.js"
 
 // First preload for task
 const reversal_preload = createPreloadTrial(
@@ -92,6 +95,11 @@ function generateReversalBlocks(settings) {
                                     trial: jsPsych.timelineVariable('trial'),
                                     trialphase: "reversal"
                                 },
+                                // Show the progress line from the first trial, before any are done
+                                on_start: () => {
+                                    const n_done = jsPsych.data.get().filter({trial_type: "reversal"}).count();
+                                    showTaskProgress(n_done, settings.n_trials);
+                                },
                                 on_finish: (data) => {
                                     // Extract trial and block numbers for state tracking
                                     const trial_number = jsPsych.data.get().last(1).select('trial').values[0];
@@ -105,7 +113,11 @@ function generateReversalBlocks(settings) {
 
                                     // Count total trials completed
                                     const n_trials = jsPsych.data.get().filter({trial_type: "reversal"}).count()
-                                    
+
+                                    // Same count and limit as the block's conditional_function,
+                                    // so the line is full exactly when the task stops
+                                    updateTaskProgress(n_trials, settings.n_trials);
+
                                     // Save data to REDCap every 40 trials
                                     if (n_trials % 40 == 0) {
                                         saveDataREDCap();
@@ -353,7 +365,10 @@ function createReversalTimeline(settings) {
     
     // Add instruction screens and task blocks
     procedure = procedure.concat(reversalInstructions(settings));
-    procedure = procedure.concat(generateReversalBlocks(settings));
+    procedure.push({
+        timeline: generateReversalBlocks(settings).flat(),
+        on_timeline_finish: completeTaskProgress
+    });
     
     return procedure;
 }
