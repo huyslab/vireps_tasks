@@ -13,8 +13,9 @@ import {
   shuffleArray,
   kickOut,
   fullscreen_prompt,
-  setTaskProgress,
-  removeTaskProgress,
+  showTaskProgress,
+  updateTaskProgress,
+  completeTaskProgress,
 } from '@utils/index.js';
 import { prepareGoNoGoInstructions } from './instructions.js';
 
@@ -223,10 +224,10 @@ export async function createGoNoGoTimeline(settings) {
             face_ethnicity: jsPsych.timelineVariable('face_ethnicity'),
             face_gender: jsPsych.timelineVariable('face_gender'),
           },
-          on_start: () => setTaskProgress(countDone(), totalTrials),
+          on_start: () => showTaskProgress(countDone(), totalTrials),
           on_finish: (data) => {
             const n = countDone();
-            setTaskProgress(n, totalTrials);
+            updateTaskProgress(n, totalTrials);
             if (n % 40 === 0) saveDataREDCap();
           },
         },
@@ -236,7 +237,7 @@ export async function createGoNoGoTimeline(settings) {
     });
   });
 
-  timeline.push({ timeline: blocks, on_timeline_finish: removeTaskProgress });
+  timeline.push({ timeline: blocks, on_timeline_finish: completeTaskProgress });
 
   return timeline;
 }

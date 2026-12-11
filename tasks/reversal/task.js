@@ -18,8 +18,9 @@ import {
     updateBonusState,
     saveDataREDCap,
     isTouchDevice,
-    setTaskProgress,
-    removeTaskProgress } from "@utils/index.js"
+    showTaskProgress,
+    updateTaskProgress,
+    completeTaskProgress } from "@utils/index.js"
 
 // First preload for task
 const reversal_preload = createPreloadTrial(
@@ -97,7 +98,7 @@ function generateReversalBlocks(settings) {
                                 // Show the progress line from the first trial, before any are done
                                 on_start: () => {
                                     const n_done = jsPsych.data.get().filter({trial_type: "reversal"}).count();
-                                    setTaskProgress(n_done, settings.n_trials);
+                                    showTaskProgress(n_done, settings.n_trials);
                                 },
                                 on_finish: (data) => {
                                     // Extract trial and block numbers for state tracking
@@ -115,7 +116,7 @@ function generateReversalBlocks(settings) {
 
                                     // Same count and limit as the block's conditional_function,
                                     // so the line is full exactly when the task stops
-                                    setTaskProgress(n_trials, settings.n_trials);
+                                    updateTaskProgress(n_trials, settings.n_trials);
 
                                     // Save data to REDCap every 40 trials
                                     if (n_trials % 40 == 0) {
@@ -366,7 +367,7 @@ function createReversalTimeline(settings) {
     procedure = procedure.concat(reversalInstructions(settings));
     procedure.push({
         timeline: generateReversalBlocks(settings).flat(),
-        on_timeline_finish: removeTaskProgress
+        on_timeline_finish: completeTaskProgress
     });
     
     return procedure;
