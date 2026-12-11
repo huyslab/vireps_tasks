@@ -690,6 +690,47 @@
     margin: var(--rlm-space-4) auto;
 }
 
+/* ------------------------------------------------------------------ *
+ * Task progress line (core/utils/progress-bar.js)
+ *
+ * A thin rounded bar near the bottom of the screen, labelled "Progress" on the left and
+ * "Done" on the right, that fills left to right as the participant works through a task.
+ * Muted greys rather than the accent colour and no width animation, so it reads if
+ * looked at but does not pull the eye off the stimuli. It sits 24px up so that it clears
+ * the go/no-go valence frame (10px inset, 6px border) and stays inside it.
+ * ------------------------------------------------------------------ */
+
+.rlm-task-progress {
+    position: fixed;
+    left: 50%;
+    bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%);
+    width: min(520px, calc(100vw - 64px));
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    line-height: 1;
+    color: var(--rlm-ink-muted);
+    pointer-events: none;
+    z-index: 5;
+}
+
+.rlm-task-progress-track {
+    flex: 1;
+    height: 4px;
+    border-radius: 2px;
+    overflow: hidden;
+    background: var(--rlm-line);
+}
+
+.rlm-task-progress-fill {
+    width: 0;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--rlm-ink-faint);
+}
+
 @media (prefers-reduced-motion: reduce) {
     .jspsych-btn {
         transition: none;
