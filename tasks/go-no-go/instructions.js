@@ -427,13 +427,20 @@ export function prepareGoNoGoInstructions(settings, trainingFaces) {
     ],
   };
 
+  // Wrapped in its own timeline because jsPsych 8 honours conditional_function only
+  // on timelines: on a bare trial it is silently ignored, so this screen showed after
+  // every attempt, passed or not.
   const quizRetryPrompt = {
-    type: jsPsychInstructions,
-    css_classes: ['instructions'],
-    show_clickable_nav: true,
-    data: { trialphase: 'go_no_go_instruction_quiz_review' },
-    pages: [
-      `<p>Not quite. Have another go.</p>`,
+    timeline: [
+      {
+        type: jsPsychInstructions,
+        css_classes: ['instructions'],
+        show_clickable_nav: true,
+        data: { trialphase: 'go_no_go_instruction_quiz_review' },
+        pages: [
+          `<p>Not quite. Have another go.</p>`,
+        ],
+      },
     ],
     conditional_function: checkQuizFailed,
   };
@@ -450,5 +457,17 @@ export function prepareGoNoGoInstructions(settings, trainingFaces) {
     loop_function: () => checkQuizFailed(),
   };
 
-  return [mainInstructions, ...trainingBlocks, quizIntro, quizLoop];
+  const taskStart = {
+    type: jsPsychInstructions,
+    css_classes: ['instructions'],
+    show_clickable_nav: true,
+    data: { trialphase: 'go_no_go_instruction' },
+    pages: [
+      `<p>All correct. Now the game starts.</p>
+       <p>It takes about <b>15 minutes</b>.</p>
+       <p>A bar at the bottom of the screen will show how far you have got.</p>`,
+    ],
+  };
+
+  return [mainInstructions, ...trainingBlocks, quizIntro, quizLoop, taskStart];
 }
