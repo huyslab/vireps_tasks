@@ -30,3 +30,7 @@ tasks/go-no-go/sequences/CFD*.xlsx
 # Simulated analysis data and outputs (npm run sim:data / sim:analyse)
 /validation/sim-data/
 /validation/analysis/output/
+
+# Generated at deploy time by .github/workflows/pages.yml (npm run offline-manifest to
+# build it locally); committing it would let it drift from the files it describes.
+/offline-manifest.js

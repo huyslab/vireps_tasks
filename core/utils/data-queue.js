@@ -335,17 +335,29 @@ async function listQueuedRecords() {
 /**
  * Number of submissions currently in the outbox, unconfirmed by REDCap.
  * @returns {Promise<number>}
+ * @throws If the outbox cannot be read. Use this wherever "none" would be taken as a
+ *   promise that everything was delivered (the launcher's status panel): an unreadable
+ *   outbox may well hold unsent sessions.
+ */
+async function readPendingCount() {
+    const db = await openDB();
+    return await new Promise((resolve, reject) => {
+        const request = db.transaction(STORE_NAME, 'readonly')
+            .objectStore(STORE_NAME)
+            .count();
+        request.onsuccess = () => resolve(request.result || 0);
+        request.onerror = () => reject(request.error);
+    });
+}
+
+/**
+ * Like readPendingCount(), but reports 0 when the outbox cannot be read. Only for callers
+ * where a missed backlog costs nothing more than a skipped notice.
+ * @returns {Promise<number>}
  */
 async function getPendingCount() {
     try {
-        const db = await openDB();
-        return await new Promise((resolve, reject) => {
-            const request = db.transaction(STORE_NAME, 'readonly')
-                .objectStore(STORE_NAME)
-                .count();
-            request.onsuccess = () => resolve(request.result || 0);
-            request.onerror = () => reject(request.error);
-        });
+        return await readPendingCount();
     } catch (error) {
         return 0;
     }
@@ -664,6 +676,7 @@ export {
     submitRecord,
     flushQueue,
     getPendingCount,
+    readPendingCount,
     listQueuedRecords,
     isQueueAvailable,
     isDevHost,

@@ -1,0 +1,135 @@
+#!/usr/bin/env node
+/**
+ * Writes offline-manifest.js: the list of files that make up the offline copy of the
+ * app, each with a content fingerprint, plus one version hash over the whole list.
+ *
+ * sw.js imports the result. The browser rechecks sw.js and what it imports whenever the
+ * app is opened online, so any change to any listed file changes the manifest, which is
+ * how a tablet learns that a new version exists. The service worker then checks every
+ * file it downloads against its fingerprint, so a stale manifest, or a file caught
+ * halfway through a GitHub Pages deploy, fails the install rather than producing a
+ * mixed copy. See docs/connectivity-robustness-plan.md (A2).
+ *
+ * The file list comes from `git ls-files`, because the site publishes the committed
+ * tree. Contents are read from the working tree.
+ *
+ * The output is not committed. The Pages deploy workflow (.github/workflows/pages.yml)
+ * generates it from exactly the files it publishes, so it cannot drift from them. To
+ * build it locally (for example to try the offline copy against a local server):
+ *
+ *   node scripts/build-offline-manifest.mjs    # or: npm run offline-manifest
+ */
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const OUTPUT = 'offline-manifest.js';
+const HASH_LENGTH = 16;
+
+// What a study session can load. Anything not listed is fetched from the network as
+// before, so the rules err towards inclusion: a missing file is a broken session offline,
+// an extra file only costs storage.
+const ENTRY_FILES = new Set([
+    'index.html',
+    'experiment.html',
+    'device-enrollment.html',
+    'manifest.json'
+]);
+
+/**
+ * @param {string} path - repo-relative, forward slashes
+ * @returns {boolean}
+ */
+export function isOfflineFile(path) {
+    if (ENTRY_FILES.has(path)) return true;
+
+    // Names GitHub Pages' Jekyll build never publishes: any path segment starting with
+    // "_", "." or "#", or ending with "~". Listing one would make every install fail on a
+    // 404 (tasks/go-no-go/sequences/_zorowitz-runsheets.js, a sequence-generator input,
+    // did exactly that). Excluded whichever way the site is deployed.
+    if (path.split('/').some((segment) => /^[_.#]|~$/.test(segment))) return false;
+
+    // Documentation, generator scripts and plots stay out wherever they live.
+    if (/\.(md|mjs|txt|pdf)$/i.test(path)) return false;
+
+    if (path.startsWith('api/') && path.endsWith('.js')) return true;
+    if (path.startsWith('core/utils/') && path.endsWith('.js')) return true;
+    if (path.startsWith('core/styles/') && path.endsWith('.css')) return true;
+    if (path.startsWith('core/godirect/') && path.endsWith('.js')) return true;
+    // The entry pages load jsPsych from core/jspsych/ directly; dist/ is an unused copy.
+    if (/^core\/jspsych\/[^/]+\.(js|css)$/.test(path)) return true;
+    if (path.startsWith('tasks/') && /\.(js|css|json)$/.test(path)) return true;
+    if (path.startsWith('assets/')) return true;
+    return false;
+}
+
+function listTrackedFiles() {
+    const output = execFileSync('git', ['ls-files', '-z'], { cwd: REPO_ROOT, encoding: 'utf8' });
+    return output.split('\0').filter(Boolean);
+}
+
+function readAppVersion() {
+    const source = readFileSync(join(REPO_ROOT, 'core/utils/app-version.js'), 'utf8');
+    const match = source.match(/APP_VERSION = "([^"]+)"/);
+    if (!match) throw new Error('core/utils/app-version.js does not define APP_VERSION');
+    return match[1];
+}
+
+function fingerprint(buffer) {
+    return createHash('sha256').update(buffer).digest('hex').slice(0, HASH_LENGTH);
+}
+
+/**
+ * @returns {{appVersion: string, version: string, files: Record<string, [string, number]>}}
+ */
+export function buildManifest() {
+    const files = {};
+    for (const path of listTrackedFiles().filter(isOfflineFile).sort()) {
+        const absolute = join(REPO_ROOT, path);
+        // A file deleted in the working tree but still in the index would otherwise
+        // abort the whole run; it is not part of what will be served either.
+        if (!existsSync(absolute)) continue;
+        const content = readFileSync(absolute);
+        files[path] = [fingerprint(content), content.length];
+    }
+    const appVersion = readAppVersion();
+    const version = createHash('sha256')
+        .update(appVersion)
+        .update(JSON.stringify(files))
+        .digest('hex')
+        .slice(0, 12);
+    return { appVersion, version, files };
+}
+
+export function renderManifest(manifest) {
+    const lines = Object.entries(manifest.files)
+        .map(([path, entry]) => `        ${JSON.stringify(path)}: ${JSON.stringify(entry)}`);
+    return [
+        '// Generated by scripts/build-offline-manifest.mjs when the site is deployed',
+        '// (.github/workflows/pages.yml). Not committed; do not edit by hand.',
+        '// files: path -> [SHA-256 fingerprint (first 16 hex digits), size in bytes]',
+        'self.VIREPS_OFFLINE_MANIFEST = {',
+        `    "appVersion": ${JSON.stringify(manifest.appVersion)},`,
+        `    "version": ${JSON.stringify(manifest.version)},`,
+        '    "files": {',
+        lines.join(',\n'),
+        '    }',
+        '};',
+        ''
+    ].join('\n');
+}
+
+function main() {
+    const manifest = buildManifest();
+    writeFileSync(join(REPO_ROOT, OUTPUT), renderManifest(manifest));
+    const totalBytes = Object.values(manifest.files).reduce((sum, [, size]) => sum + size, 0);
+    console.log(`Wrote ${OUTPUT}: version ${manifest.version} (app ${manifest.appVersion}), `
+        + `${Object.keys(manifest.files).length} files, ${(totalBytes / 1e6).toFixed(1)} MB`);
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+    main();
+}

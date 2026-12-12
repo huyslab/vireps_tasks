@@ -25,7 +25,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.PAT_TOKEN }}  # Use PAT instead of GITHUB_TOKEN
+          # The built-in token: main has no branch protection, so it can push the release
+          # commit and tag. This repo never had the PAT_TOKEN secret the workflow used to
+          # expect, so every run failed here. What it pushes starts no other workflow;
+          # pages.yml deploys after this workflow completes instead.
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -49,7 +53,7 @@ jobs:
 
       - name: Release
         env:
-          GITHUB_TOKEN: ${{ secrets.PAT_TOKEN }}  # Use PAT here too
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           npx -y \
             -p semantic-release@${SEMANTIC_RELEASE_VERSION} \

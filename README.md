@@ -207,6 +207,36 @@ timeout** to a value longer than a module, or keep the tablet on charge with
 screen is recoverable - data is queued in IndexedDB and resent - but the
 participant has to be let back in.
 
+## Run without internet: the offline copy
+
+The site keeps a complete copy of itself on the tablet (`sw.js`, a service worker),
+so a session can start, reload and run with no connection. The launcher's **This
+device** panel shows its state.
+
+- **Prepare each tablet on good Wi-Fi.** Open the launcher and wait for *Offline copy:
+  Ready to run without internet*. The first time downloads about 87 MB; later releases
+  download only the files that changed.
+- **A data-collecting module session will not start without a complete copy.** If the
+  copy is missing or incomplete, the session page shows *Preparing this tablet* and
+  downloads what is missing. If it cannot, it says so and offers **Try again**: connect
+  to Wi-Fi and tap it. Demos and single-task pages never wait for the copy.
+- **Updates.** Opening the launcher online picks up a new release. It downloads in the
+  background and takes over on the launcher, either at once or just before the next
+  session starts, never during a session. A tablet that stays offline keeps the version
+  it has. Each snapshot records `app_version` and `offline_copy_version` in
+  `device_info`.
+- **Developers.** The copy is off on `localhost` and `127.0.0.1`, so local work always
+  sees current files. `offline-manifest.js` lists every file in the copy with a
+  fingerprint. It is not committed: `.github/workflows/pages.yml` generates it from
+  exactly the files it publishes, on every push to `main`. That workflow is how the site
+  is deployed, so **Settings -> Pages -> Source must be "GitHub Actions"**; a check on
+  every pull request fails until it is. After each deploy, the workflow also checks that
+  the live site serves the new manifest. To build the manifest locally, run
+  `npm run offline-manifest`.
+  `validation/playwright/data-offline-copy.spec.js` tests the copy with it switched on.
+
+See `docs/connectivity-robustness-plan.md` for the wider plan this is part of.
+
 ## Enrol a data-collection device
 
 Only enrolled browsers save experiment data to REDCap. An unenrolled browser can still run

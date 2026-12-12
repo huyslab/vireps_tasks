@@ -1,0 +1,130 @@
+name: Deploy site
+
+# Publishes the site to GitHub Pages with offline-manifest.js generated from exactly the
+# files being published, so the fingerprints tablets check always match what is served
+# (see sw.js and scripts/build-offline-manifest.mjs). The manifest is not committed.
+#
+# Replaces the branch ("legacy") Pages build, and needs Settings -> Pages -> Source set to
+# "GitHub Actions" BEFORE this reaches main: the branch build would publish sw.js without
+# offline-manifest.js, and approved sessions would stay at the offline-copy gate. The
+# pages-source job below fails on every pull request until the switch is made.
+#
+# It does not depend on the Release workflow succeeding: a failed release must not leave
+# the site deployed with stale fingerprints.
+
+on:
+  push:
+    branches: [main]
+  # Release pushes its version commit (core/utils/app-version.js) with the built-in token
+  # and [skip ci], either of which keeps the push trigger above from firing. So deploy
+  # again once Release finishes, whatever its outcome.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pages-source:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: read
+    steps:
+      - name: Check that Pages deploys from GitHub Actions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source=$(gh api "repos/${GITHUB_REPOSITORY}/pages" --jq .build_type)
+          if [ "$source" != "workflow" ]; then
+            echo "::error::GitHub Pages still builds from a branch (build_type: ${source:-unknown})." \
+              "Set Settings -> Pages -> Source to \"GitHub Actions\" before merging: the branch build" \
+              "would publish sw.js without offline-manifest.js, and approved sessions would stay at" \
+              "the offline-copy gate."
+            exit 1
+          fi
+          echo "Pages deploys from GitHub Actions."
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    # One deployment at a time. A newer run waits instead of cancelling one mid-deploy;
+    # a run still pending may be replaced by a newer one, which is harmless because every
+    # run deploys the tip of main as it is when the run starts.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # Always the tip of main, whatever triggered the run, so a late run can never put
+      # an older commit back on the site. Deployed on every trigger, without trying to
+      # spot runs with nothing new: a pending run can be replaced by a newer one from the
+      # other trigger, so skipping could leave a pushed commit undeployed.
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+
+      - name: Check what the offline copy will contain
+        run: node --test validation/unit/offline-manifest.test.js
+
+      - name: Assemble the site
+        run: |
+          node scripts/build-offline-manifest.mjs
+          mkdir _site
+          git archive HEAD | tar -x -C _site
+          # The branch build never published dot-files; keep it that way.
+          find _site -mindepth 1 -name '.*' -prune -exec rm -rf {} +
+          cp offline-manifest.js _site/
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      # Tablets install only a copy whose files match the manifest, so a site serving any
+      # other manifest (or none) would hold every session at the gate. Fails the run, and
+      # so alerts, if the live site does not serve the manifest just built.
+      - name: Check the live site serves this manifest
+        env:
+          SITE: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          # The manifest's version hash; awk reads to the end, so curl is never cut off.
+          versionLine='/"version":/ && !found { gsub(/[^0-9a-f]/, "", $2); print $2; found = 1 }'
+          expected=$(awk "$versionLine" offline-manifest.js)
+          live=""
+          for attempt in $(seq 1 30); do
+            # A query string the CDN has not seen, so the answer comes from the live site.
+            live=$(curl -fsS "${SITE%/}/offline-manifest.js?deploy-check=${GITHUB_RUN_ID}-${attempt}" \
+              | awk "$versionLine" || true)
+            if [ "$live" = "$expected" ]; then
+              echo "The live site serves manifest ${live}."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::The live site does not serve the manifest just deployed" \
+            "(expected ${expected}, got ${live:-no manifest}). Tablets cannot complete their offline copy."
+          exit 1
