@@ -58,3 +58,23 @@ jobs:
             -p @semantic-release/git@${SEMREL_GIT_VERSION} \
             -p @semantic-release/github@${SEMREL_GITHUB_VERSION} \
             semantic-release
+
+      - name: Refresh the offline manifest
+        # offline-manifest.js lists every file of the offline copy with a fingerprint
+        # (see sw.js and scripts/build-offline-manifest.mjs). Any push to main can change
+        # those files, not only releases, so it is regenerated after every push. A release
+        # commit already carries a fresh one (see .releaserc.json), making this a no-op;
+        # otherwise it lands as its own commit. Until it does, tablets fail the fingerprint
+        # check and keep their current copy, so a stale manifest is never installed.
+        run: |
+          git pull --ff-only origin main
+          node scripts/build-offline-manifest.mjs
+          if git diff --quiet -- offline-manifest.js; then
+            echo "offline-manifest.js is up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add offline-manifest.js
+          git commit -m "chore: refresh offline manifest [skip ci]"
+          git push origin HEAD:main

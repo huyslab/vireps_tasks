@@ -167,7 +167,8 @@
            Both are acknowledgements rather than experiment gates and are toggled after
            asynchronous IndexedDB/device checks rather than by static media queries. */
         #pending-data-overlay,
-        #demo-mode-overlay {
+        #demo-mode-overlay,
+        #offline-gate-overlay {
             display: none;
             flex-direction: column;
             gap: 20px;
@@ -185,7 +186,8 @@
             box-sizing: border-box;
         }
         #pending-data-overlay p,
-        #demo-mode-overlay p {
+        #demo-mode-overlay p,
+        #offline-gate-overlay p {
             font-size: clamp(16px, 4vw, 20px);
             color: var(--rlm-ink);
             line-height: 1.4;
@@ -227,8 +229,22 @@
             opacity: 0.45;
             cursor: default;
         }
+        #offline-gate-progress {
+            width: min(400px, 80vw);
+            height: 6px;
+            border-radius: 3px;
+            background: var(--rlm-line);
+            overflow: hidden;
+        }
+        #offline-gate-progress > div {
+            height: 100%;
+            width: 0;
+            background: var(--rlm-accent);
+            transition: width 0.2s linear;
+        }
         #pending-data-continue,
-        #demo-mode-continue {
+        #demo-mode-continue,
+        #offline-gate-retry {
             background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
             color: white;
             border: none;
@@ -260,6 +276,15 @@
     <div id="pending-data-overlay">
         <p id="pending-data-message"></p>
         <button id="pending-data-continue">Continue</button>
+    </div>
+
+    <!-- Start gate: a data-collecting module session starts only once every file it can
+         need is stored on the tablet (see core/utils/offline-copy.js). Staff-facing. -->
+    <div id="offline-gate-overlay" role="status">
+        <p><strong>Preparing this tablet</strong></p>
+        <p id="offline-gate-message"></p>
+        <div id="offline-gate-progress" hidden><div></div></div>
+        <button id="offline-gate-retry" type="button" hidden>Try again</button>
     </div>
 
     <div id="demo-mode-overlay">
@@ -310,6 +335,15 @@
         import { isDebugParticipantId, normalizeParticipantCode, participantCodeValidationError } from './core/utils/participant-code.js';
         import { readCompletionReceipt } from './core/utils/completion-receipt.js';
         import { ensureSingleTab } from './core/utils/single-tab.js';
+        import {
+            describeProgress,
+            getOfflineCopyStatus,
+            isOfflineCopySupported,
+            onOfflineCopyMessage,
+            prepareOfflineCopy,
+            registerOfflineCopy,
+            switchToWaitingVersion
+        } from './core/utils/offline-copy.js';
 
         // Registered before anything else can save. A snapshot that cannot be written is the
         // one failure the outbox cannot recover from on its own, and nothing downstream
@@ -509,6 +543,59 @@
             }
         }
 
+        /**
+         * Start gate: resolves true once every file the session can need is stored on this
+         * tablet and verified, so no task can stall on, or show a broken version of, a file
+         * it failed to download mid-session. There is no way past it but a complete copy:
+         * staff connect to Wi-Fi and tap Try again. Resolves false when the page is about to
+         * reload onto a newer version that finished downloading before the session began.
+         */
+        async function ensureOfflineCopy() {
+            const overlay = document.getElementById('offline-gate-overlay');
+            const message = document.getElementById('offline-gate-message');
+            const progress = document.getElementById('offline-gate-progress');
+            const retry = document.getElementById('offline-gate-retry');
+            overlay.style.display = 'flex';
+            const stopListening = onOfflineCopyMessage((update) => {
+                if (update.type !== 'progress') return;
+                message.textContent = `Downloading what this session needs: ${describeProgress(update)}.`;
+                progress.hidden = false;
+                progress.firstElementChild.style.width =
+                    `${Math.round(100 * update.doneBytes / Math.max(update.totalBytes, 1))}%`;
+            });
+            try {
+                for (;;) {
+                    retry.hidden = true;
+                    progress.hidden = true;
+                    message.textContent = 'Checking that everything this session needs is stored on this tablet…';
+                    const result = await prepareOfflineCopy();
+                    if (result.state === 'ready') {
+                        window.offlineCopyVersion = result.status.version;
+                        return true;
+                    }
+                    if (result.state === 'unsupported') return true;
+                    if (result.state === 'update-ready') {
+                        message.textContent = 'Switching to the latest version…';
+                        await switchToWaitingVersion();
+                        window.location.reload();
+                        return false;
+                    }
+                    const files = result.failed?.length
+                        ? ` Missing, for example: ${result.failed.slice(0, 3).map((failure) => failure.path).join(', ')}.`
+                        : '';
+                    message.textContent = 'This tablet is not ready to run the session without internet. '
+                        + `${result.reason}${files} Connect to Wi-Fi, then tap Try again.`;
+                    retry.hidden = false;
+                    await new Promise((resolve) => {
+                        retry.addEventListener('click', resolve, { once: true });
+                    });
+                }
+            } finally {
+                stopListening();
+                overlay.style.display = 'none';
+            }
+        }
+
         /** Shows an acknowledgement overlay and resolves when the participant continues. */
         function acknowledge(overlayId, continueId) {
             return new Promise((resolve) => {
@@ -561,6 +648,21 @@
                     + 'Check that the browser is not in private mode and that site data is allowed.'
                 ));
                 return;
+            }
+
+            // Only a data-collecting module session waits for the offline copy. Demos and
+            // single-task pages still register it (below), which prepares the tablet, but
+            // are never held up by it.
+            if (moduleName && deviceStatus.approved && !isDemoParticipant && !window.simulating
+                    && isOfflineCopySupported()) {
+                if (!(await ensureOfflineCopy())) return;
+            } else if (!window.simulating) {
+                registerOfflineCopy().catch((error) => console.warn('Offline copy not registered:', error));
+                getOfflineCopyStatus().then((status) => {
+                    if (status.controlled && status.active?.complete) {
+                        window.offlineCopyVersion = status.active.version;
+                    }
+                }).catch(() => {});
             }
 
             let pendingCount = 0;

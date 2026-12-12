@@ -38,17 +38,18 @@ export async function createTaskTimeline(taskName, config = {}) {
     // Attach task object for internal use
     mergedConfig.__task = task;
 
-    // Load required CSS assets
+    // Load required CSS assets. A stylesheet or sequence that fails to load stops the
+    // session before its first trial (experiment.html shows the error): a task that ran
+    // unstyled, or without its trial sequence, could only be skipped afterwards, never
+    // rerun, since trials are not repeated.
     if (task.requirements?.css) {
         console.log(`Loading CSS assets for task ${taskName}:`, task.requirements.css);
-        
         try {
             await Promise.all(
                 task.requirements.css.map(cssPath => loadCSS(cssPath))
             );
-            console.log(`Successfully loaded all CSS assets for task ${taskName}`);
         } catch (error) {
-            console.warn(`Some CSS assets failed to load for task ${taskName}:`, error);
+            throw new Error(`The styles for the ${task.name || taskName} task could not be loaded (${error.message}). Check the connection and reload.`);
         }
     }
 
@@ -60,14 +61,10 @@ export async function createTaskTimeline(taskName, config = {}) {
         console.log(`Loading sequence for task ${taskName}: ${sequenceName} from ${sequencePath}`);
 
         if (sequencePath) {
-            console.log(`Loading sequence using script loading: ${sequencePath}`);
-            
             try {
                 await loadSequence(sequencePath);
-                console.log(`Successfully loaded sequence: ${sequenceName}`);
             } catch (error) {
-                console.warn(`Failed to load sequence ${sequencePath}, continuing without it:`, error);
-                // Continue without the sequence - let the task handle missing sequences gracefully
+                throw new Error(`The trial sequence for the ${task.name || taskName} task could not be loaded (${error.message}). Check the connection and reload.`);
             }
         }
     }

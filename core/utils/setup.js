@@ -8,6 +8,7 @@ import { postToParent, saveDataREDCap } from './data-handling.js';
 import { preventParticipantTermination } from './participation-validation.js';
 import { formatDateString } from './calculations.js';
 import { startScreenWakeLock } from './wake-lock.js';
+import { APP_VERSION } from './app-version.js';
 
 /**
  * Dynamically loads a JavaScript file with Promise-based interface
@@ -202,7 +203,12 @@ function logDeviceInfo() {
         fullscreen_active: !!(document.fullscreenElement || document.webkitFullscreenElement),
         entry_viewport_width: window.innerWidth,
         entry_viewport_height: window.innerHeight,
-        entry_device_orientation: orientation
+        entry_device_orientation: orientation,
+        // Which code produced this data. offline_copy_version is the offline copy the
+        // session ran from (see core/utils/offline-copy.js), or null when it was not
+        // running from a complete copy (demos, development hosts, unsupported browsers).
+        app_version: APP_VERSION,
+        offline_copy_version: window.offlineCopyVersion || null
     };
 
     console.log("Device info logged.");

@@ -134,6 +134,68 @@
             margin-top: 10px;
             display: none;
         }
+
+        /* Staff-facing readiness of this tablet: the offline copy and the upload backlog. */
+        .device-status {
+            margin-top: 28px;
+            padding-top: 20px;
+            border-top: 1px solid var(--rlm-line);
+            text-align: left;
+            font-size: 14px;
+            line-height: 1.5;
+        }
+
+        .device-status h2 {
+            font-size: 15px;
+            font-weight: 600;
+            margin-bottom: 8px;
+        }
+
+        .device-status p ~ p {
+            margin-top: 6px;
+        }
+
+        .device-status .status-label {
+            font-weight: 600;
+        }
+
+        .device-status [data-tone="ok"] {
+            /* Darker than --rlm-positive, which is too light for small text on white. */
+            color: #1b6e2e;
+        }
+
+        .device-status [data-tone="problem"] {
+            color: var(--rlm-negative);
+        }
+
+        .offline-progress {
+            margin-top: 8px;
+            height: 6px;
+            border-radius: 3px;
+            background: var(--rlm-line);
+            overflow: hidden;
+        }
+
+        .offline-progress > div {
+            height: 100%;
+            width: 0;
+            background: var(--rlm-accent);
+            transition: width 0.2s linear;
+        }
+
+        .secondary-button {
+            margin-top: 10px;
+            background: var(--rlm-surface);
+            color: var(--rlm-accent);
+            border: 2px solid var(--rlm-accent);
+            padding: 8px 18px;
+            font-size: 14px;
+            font-weight: 600;
+            border-radius: var(--rlm-radius-sm);
+            cursor: pointer;
+            min-height: var(--rlm-tap-target);
+            font-family: var(--rlm-font);
+        }
     </style>
 </head>
 <body data-verify-device-before-upload>
@@ -197,18 +259,130 @@
                 Please enter a valid participant ID
             </div>
         </form>
+
+        <section class="device-status" aria-labelledby="deviceStatusTitle">
+            <h2 id="deviceStatusTitle">This device</h2>
+            <p aria-live="polite">
+                <span class="status-label">Offline copy:</span>
+                <span id="offlineCopyStatus">Checking…</span>
+            </p>
+            <div class="offline-progress" id="offlineCopyProgress" hidden><div></div></div>
+            <button type="button" class="secondary-button" id="offlineCopyRetry" hidden>Try again</button>
+            <p aria-live="polite">
+                <span class="status-label">Unsent data:</span>
+                <span id="unsentDataStatus">Checking…</span>
+            </p>
+        </section>
     </div>
 
     <script type="module">
         // Reopening setup must retry earlier uploads without launching a new module.
-        import './core/utils/data-queue.js';
+        import { getPendingCount } from './core/utils/data-queue.js';
         import { normalizeParticipantCode, participantCodeValidationError } from './core/utils/participant-code.js';
         import { prepareCompletionReceipt } from './core/utils/completion-receipt.js';
         import { ensureSingleTab } from './core/utils/single-tab.js';
+        import {
+            describeProgress,
+            isOfflineCopySupported,
+            onOfflineCopyMessage,
+            prepareOfflineCopy,
+            switchToWaitingVersion
+        } from './core/utils/offline-copy.js';
 
         // Attach the handler before waiting on the tab lock, so a tap on Start during the
         // wait is held here instead of falling through to a native form submission.
         const activeTab = ensureSingleTab();
+
+        // --- This device: offline copy and unsent data -------------------------------
+        // The launcher is the one place a new version of the app takes over (see
+        // core/utils/offline-copy.js): on opening, if an update is already downloaded,
+        // and otherwise just before navigating to a session. Never mid-session.
+        const offlineCopyStatus = document.getElementById('offlineCopyStatus');
+        const offlineCopyProgress = document.getElementById('offlineCopyProgress');
+        const offlineCopyRetry = document.getElementById('offlineCopyRetry');
+        const unsentDataStatus = document.getElementById('unsentDataStatus');
+        let formTouched = false;
+        let offlineCheckRunning = false;
+        let offlineCopyFailed = false;
+
+        function showOfflineCopy(text, tone = '') {
+            offlineCopyStatus.textContent = text;
+            offlineCopyStatus.dataset.tone = tone;
+        }
+
+        onOfflineCopyMessage((message) => {
+            if (message.type !== 'progress' || !offlineCheckRunning) return;
+            showOfflineCopy(`Downloading version ${message.appVersion}: ${describeProgress(message)}`);
+            offlineCopyProgress.hidden = false;
+            offlineCopyProgress.firstElementChild.style.width =
+                `${Math.round(100 * message.doneBytes / Math.max(message.totalBytes, 1))}%`;
+        });
+
+        async function checkOfflineCopy() {
+            if (!isOfflineCopySupported()) {
+                showOfflineCopy('Not used on this development host.');
+                return;
+            }
+            if (offlineCheckRunning) return;
+            offlineCheckRunning = true;
+            offlineCopyRetry.hidden = true;
+            showOfflineCopy('Checking for updates…');
+            try {
+                const result = await prepareOfflineCopy({ checkForUpdate: true });
+                offlineCopyFailed = result.state === 'failed';
+                if (result.state === 'update-ready') {
+                    if (formTouched) {
+                        showOfflineCopy('A new version has been downloaded. It will be used from the session you start next.');
+                        return;
+                    }
+                    showOfflineCopy('Switching to the new version…');
+                    await switchToWaitingVersion();
+                    window.location.reload();
+                    return;
+                }
+                if (result.state === 'ready') {
+                    showOfflineCopy(`Ready to run without internet (version ${result.status.appVersion}, ${result.status.version}).`, 'ok');
+                } else if (result.state === 'failed') {
+                    const files = result.failed?.length
+                        ? ` For example: ${result.failed.slice(0, 3).map((failure) => failure.path).join(', ')}.`
+                        : '';
+                    showOfflineCopy(`Not ready. ${result.reason}${files} Connect to Wi-Fi and try again.`, 'problem');
+                    offlineCopyRetry.hidden = false;
+                } else {
+                    showOfflineCopy('Not available in this browser. Sessions need a steady connection.', 'problem');
+                }
+            } catch (error) {
+                offlineCopyFailed = true;
+                showOfflineCopy(`Not ready: ${error.message}`, 'problem');
+                offlineCopyRetry.hidden = false;
+            } finally {
+                offlineCheckRunning = false;
+                offlineCopyProgress.hidden = true;
+            }
+        }
+
+        async function showUnsentData() {
+            const count = await getPendingCount();
+            unsentDataStatus.dataset.tone = count > 0 ? 'problem' : 'ok';
+            unsentDataStatus.textContent = count === 0
+                ? 'None. Everything collected on this device has reached REDCap.'
+                : `${count} ${count === 1 ? 'session is' : 'sessions are'} waiting to upload. Keep this page open on Wi-Fi.`;
+        }
+
+        offlineCopyRetry.addEventListener('click', checkOfflineCopy);
+        window.addEventListener('online', () => {
+            if (offlineCopyFailed) checkOfflineCopy();
+            showUnsentData();
+        });
+        document.getElementById('startForm').addEventListener('input', () => { formTouched = true; });
+        document.getElementById('startForm').addEventListener('change', () => { formTouched = true; });
+
+        activeTab.then((allowed) => {
+            if (!allowed) return;
+            checkOfflineCopy();
+            showUnsentData();
+            setInterval(showUnsentData, 15000);
+        });
 
         document.getElementById('startForm').addEventListener('submit', async function(e) {
             e.preventDefault();
@@ -255,6 +429,13 @@
                 errorMessage.textContent = 'The confirmation email could not be set up. Enable browser storage or clear the email field to continue without an email.';
                 errorMessage.style.display = 'block';
                 return;
+            }
+            // A version downloaded while this page was open takes over now, before the
+            // session, so the session runs on it from its first file to its last.
+            try {
+                await switchToWaitingVersion();
+            } catch (error) {
+                console.warn('Could not switch to the downloaded version; starting on the current one:', error);
             }
             window.location.href = `experiment.html?${parameters.toString()}`;
         });

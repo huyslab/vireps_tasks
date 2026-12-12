@@ -1,0 +1,220 @@
+import { expect, test } from '@playwright/test';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import { renderManifest } from '../../scripts/build-offline-manifest.mjs';
+
+/**
+ * The offline copy (sw.js, core/utils/offline-copy.js): a data-collecting session starts
+ * only from a complete copy, then needs no network; a new version installs beside the
+ * current one, downloads only what changed, and takes over only from the launcher.
+ *
+ * The copy is off on development hosts; __enableOfflineCopyForTesting turns it on here.
+ * Each test gets a fresh browser context, so a fresh service worker and empty caches.
+ * Run offline-manifest.js through `npm run offline-manifest` before this spec after
+ * changing any copied file: the service worker rejects files that do not match it.
+ */
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const SESSION_PATH = '/experiment.html?participant_id=debug&session_number=1&module=module_1';
+// Filling the copy hashes ~87 MB of files; generous, because CI machines are slow.
+const FILL_TIMEOUT_MS = 180_000;
+
+/**
+ * Serves a mirror of the repository on its own port: symlinks to everything except the
+ * two files a release changes (the app version and the manifest), which are real copies
+ * the test can rewrite to publish a new version. Records every path requested.
+ */
+async function startMirrorSite() {
+    const root = mkdtempSync(join(tmpdir(), 'vireps-offline-'));
+    const skip = new Set(['.git', 'node_modules', 'test-results', 'playwright-report', 'core', 'offline-manifest.js']);
+    for (const entry of readdirSync(REPO_ROOT)) {
+        if (!skip.has(entry)) symlinkSync(join(REPO_ROOT, entry), join(root, entry));
+    }
+    mkdirSync(join(root, 'core/utils'), { recursive: true });
+    for (const entry of readdirSync(join(REPO_ROOT, 'core'))) {
+        if (entry !== 'utils') symlinkSync(join(REPO_ROOT, 'core', entry), join(root, 'core', entry));
+    }
+    for (const entry of readdirSync(join(REPO_ROOT, 'core/utils'))) {
+        if (entry !== 'app-version.js') symlinkSync(join(REPO_ROOT, 'core/utils', entry), join(root, 'core/utils', entry));
+    }
+    writeFileSync(join(root, 'core/utils/app-version.js'), readFileSync(join(REPO_ROOT, 'core/utils/app-version.js')));
+    writeFileSync(join(root, 'offline-manifest.js'), readFileSync(join(REPO_ROOT, 'offline-manifest.js')));
+
+    const requests = [];
+    let server = null;
+    // Port 0 lets the OS choose the first time; restarts reuse it, so the origin (and with
+    // it the service worker and its caches) stays the same across a simulated outage.
+    const serve = (port) => new Promise((resolvePort, reject) => {
+        server = spawn('python3', ['-u', '-m', 'http.server', String(port), '--bind', '127.0.0.1'], { cwd: root });
+        const timer = setTimeout(() => reject(new Error('mirror server did not start')), 15_000);
+        server.stdout.on('data', (chunk) => {
+            const match = String(chunk).match(/port (\d+)/);
+            if (match) {
+                clearTimeout(timer);
+                resolvePort(Number(match[1]));
+            }
+        });
+        server.stderr.on('data', (chunk) => {
+            for (const match of String(chunk).matchAll(/"GET ([^ ?]+)[^ ]* HTTP/g)) requests.push(match[1]);
+        });
+        server.on('error', reject);
+    });
+    const stopServing = () => new Promise((resolveStop) => {
+        if (!server || server.exitCode !== null || server.signalCode !== null) {
+            resolveStop();
+            return;
+        }
+        server.once('exit', resolveStop);
+        server.kill();
+    });
+    const port = await serve(0);
+
+    return {
+        origin: `http://127.0.0.1:${port}`,
+        requests,
+        /** Takes the site off the network, as a dropped connection would. */
+        goOffline: stopServing,
+        goOnline: () => serve(port),
+        /** Publishes a release that changes only the app version. */
+        publish(appVersion) {
+            const source = `export const APP_VERSION = "${appVersion}";\n`;
+            writeFileSync(join(root, 'core/utils/app-version.js'), source);
+            const sandbox = { self: {} };
+            vm.runInNewContext(readFileSync(join(root, 'offline-manifest.js'), 'utf8'), sandbox);
+            const manifest = sandbox.self.VIREPS_OFFLINE_MANIFEST;
+            const content = Buffer.from(source);
+            manifest.files['core/utils/app-version.js'] = [
+                createHash('sha256').update(content).digest('hex').slice(0, 16),
+                content.length
+            ];
+            manifest.appVersion = appVersion;
+            manifest.version = createHash('sha256').update(appVersion).digest('hex').slice(0, 12);
+            writeFileSync(join(root, 'offline-manifest.js'), renderManifest(manifest));
+            return manifest;
+        },
+        async close() {
+            await stopServing();
+            rmSync(root, { recursive: true, force: true });
+        }
+    };
+}
+
+// Outages are simulated by stopping the mirror's server rather than with
+// context.setOffline(): Playwright's offline switch does not reach a service worker's own
+// requests, so the copy would quietly fill anyway and prove nothing.
+test('a module session waits for a complete offline copy, then runs with no network', async ({ context, page }) => {
+    test.setTimeout(FILL_TIMEOUT_MS + 120_000);
+    const site = await startMirrorSite();
+    try {
+        await context.addInitScript(() => {
+            window.__enableOfflineCopyForTesting = true;
+            // Hold the session at the device check, so the connection can drop just before
+            // the offline copy is first asked for.
+            window.__redcapDeviceStatusForTesting = () => new Promise((resolveStatus) => {
+                window.__approveDevice = () => resolveStatus({ approved: true });
+            });
+        });
+
+        await page.goto(`${site.origin}${SESSION_PATH}`);
+        await page.waitForFunction(() => typeof window.__approveDevice === 'function');
+        await site.goOffline();
+        await page.evaluate(() => window.__approveDevice());
+
+        // No copy and no connection: the session must not start.
+        await expect(page.locator('#offline-gate-retry')).toBeVisible({ timeout: 60_000 });
+        await expect(page.locator('#offline-gate-message')).toContainText('not ready to run the session without internet');
+        await expect(page.locator('.jspsych-content')).toHaveCount(0);
+
+        // Connection back: Try again fills the copy and the session starts.
+        await site.goOnline();
+        await page.locator('#offline-gate-retry').click();
+        await expect(page.locator('#offline-gate-overlay')).toBeHidden({ timeout: FILL_TIMEOUT_MS });
+        await expect(page.locator('.jspsych-content')).toBeVisible();
+        expect(await page.evaluate(() => window.offlineCopyVersion)).toMatch(/^[0-9a-f]{12}$/);
+
+        // Connection gone again: the session page reopens entirely from the copy.
+        await site.goOffline();
+        await page.close();
+        const reopened = await context.newPage();
+        const failures = [];
+        reopened.on('requestfailed', (request) => {
+            const url = new URL(request.url());
+            if (url.origin === site.origin && url.pathname !== '/favicon.ico') failures.push(url.pathname);
+        });
+        await reopened.goto(`${site.origin}${SESSION_PATH}`);
+        await reopened.waitForFunction(() => typeof window.__approveDevice === 'function');
+        await reopened.evaluate(() => window.__approveDevice());
+        await expect(reopened.locator('.jspsych-content')).toBeVisible({ timeout: 30_000 });
+        await expect(reopened.locator('#offline-gate-overlay')).toBeHidden();
+        expect(failures).toEqual([]);
+    } finally {
+        await site.close();
+    }
+});
+
+test('a new version downloads only what changed and takes over only from the launcher', async ({ context, page }) => {
+    test.setTimeout(FILL_TIMEOUT_MS + 180_000);
+    const site = await startMirrorSite();
+    try {
+        await context.addInitScript(() => {
+            window.__enableOfflineCopyForTesting = true;
+            window.__redcapDeviceStatusForTesting = { approved: true };
+        });
+
+        // The launcher prepares the copy of the current version.
+        await page.goto(`${site.origin}/index.html`);
+        const launcherStatus = page.locator('#offlineCopyStatus');
+        await expect(launcherStatus).toContainText('Ready to run without internet', { timeout: FILL_TIMEOUT_MS });
+        const firstVersion = await page.evaluate(async () => {
+            const registration = await navigator.serviceWorker.getRegistration();
+            const { port1, port2 } = new MessageChannel();
+            const answer = new Promise((resolveAnswer) => { port1.onmessage = (event) => resolveAnswer(event.data); });
+            registration.active.postMessage({ type: 'status' }, [port2]);
+            return (await answer).version;
+        });
+
+        // A session starts on it.
+        await page.goto(`${site.origin}${SESSION_PATH}`);
+        await expect(page.locator('.jspsych-content')).toBeVisible({ timeout: 30_000 });
+
+        // A release lands mid-session. The browser notices, but the update is refused:
+        // nothing is downloaded and nothing waits to replace the running copy.
+        const release = site.publish('9.9.9-test');
+        const requestsBeforeRelease = site.requests.length;
+        const midSession = await page.evaluate(async () => {
+            const registration = await navigator.serviceWorker.getRegistration();
+            await registration.update();
+            const installing = registration.installing;
+            if (installing && installing.state !== 'redundant') {
+                await new Promise((resolveState) => installing.addEventListener('statechange', () => {
+                    if (['installed', 'activated', 'redundant'].includes(installing.state)) resolveState();
+                }));
+            }
+            return { waiting: Boolean(registration.waiting), installingState: installing?.state || null };
+        });
+        expect(midSession).toEqual({ waiting: false, installingState: 'redundant' });
+        expect(site.requests.slice(requestsBeforeRelease)).not.toContain('/core/utils/app-version.js');
+
+        // Back on the launcher, the update installs and takes over.
+        await page.goto(`${site.origin}/index.html`);
+        await expect(launcherStatus).toContainText('Ready to run without internet (version 9.9.9-test', { timeout: FILL_TIMEOUT_MS });
+
+        // Only the changed file was downloaded; everything else came from the old copy.
+        const downloaded = site.requests.slice(requestsBeforeRelease)
+            .map((path) => path.replace(/^\//, ''))
+            .filter((path) => path in release.files && path !== 'index.html');
+        expect(new Set(downloaded)).toEqual(new Set(['core/utils/app-version.js']));
+
+        // The old version's cache is gone and the new one is the only copy.
+        const cacheNames = await page.evaluate(() => caches.keys());
+        expect(cacheNames.filter((name) => name.startsWith('vireps-offline-'))).toEqual([`vireps-offline-${release.version}`]);
+        expect(release.version).not.toBe(firstVersion);
+    } finally {
+        await site.close();
+    }
+});
