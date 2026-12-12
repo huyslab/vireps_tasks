@@ -5,16 +5,18 @@ name: Deploy site
 # (see sw.js and scripts/build-offline-manifest.mjs). The manifest is not committed.
 #
 # Replaces the branch ("legacy") Pages build, and needs Settings -> Pages -> Source set to
-# "GitHub Actions". It does not depend on the Release workflow: a failed release must not
-# leave the site deployed with stale fingerprints.
+# "GitHub Actions". It does not depend on the Release workflow succeeding: a failed
+# release must not leave the site deployed with stale fingerprints.
 
 on:
   push:
     branches: [main]
-  # A release commit is pushed with [skip ci], which skips the push trigger above; the
-  # published release brings its version stamp (core/utils/app-version.js) onto the site.
-  release:
-    types: [published]
+  # Release pushes its version commit (core/utils/app-version.js) with the built-in token
+  # and [skip ci], either of which keeps the push trigger above from firing. So deploy
+  # again once Release finishes, whatever its outcome; see the check below.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -41,15 +43,33 @@ jobs:
         with:
           ref: main
 
+      # After a Release run, deploy only if it added a commit to main. Otherwise the push
+      # that started it has already been deployed by this workflow's push trigger.
+      - name: Check for anything new to deploy
+        id: check
+        env:
+          EVENT: ${{ github.event_name }}
+          RELEASE_RAN_ON: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ "$EVENT" = "workflow_run" ] && [ "$(git rev-parse HEAD)" = "$RELEASE_RAN_ON" ]; then
+            echo "Release added no commit; main is already deployed."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Setup Node.js
+        if: steps.check.outputs.deploy == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 'lts/*'
 
       - name: Check what the offline copy will contain
+        if: steps.check.outputs.deploy == 'true'
         run: node --test validation/unit/offline-manifest.test.js
 
       - name: Assemble the site
+        if: steps.check.outputs.deploy == 'true'
         run: |
           node scripts/build-offline-manifest.mjs
           mkdir _site
@@ -59,13 +79,16 @@ jobs:
           cp offline-manifest.js _site/
 
       - name: Configure Pages
+        if: steps.check.outputs.deploy == 'true'
         uses: actions/configure-pages@v5
 
       - name: Upload site
+        if: steps.check.outputs.deploy == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: _site
 
       - name: Deploy
+        if: steps.check.outputs.deploy == 'true'
         id: deployment
         uses: actions/deploy-pages@v4
