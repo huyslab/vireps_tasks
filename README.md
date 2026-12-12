@@ -229,8 +229,10 @@ device** panel shows its state.
   sees current files. `offline-manifest.js` lists every file in the copy with a
   fingerprint. It is not committed: `.github/workflows/pages.yml` generates it from
   exactly the files it publishes, on every push to `main`. That workflow is how the site
-  is deployed, so **Settings -> Pages -> Source must be "GitHub Actions"**. To build the
-  manifest locally, run `npm run offline-manifest`.
+  is deployed, so **Settings -> Pages -> Source must be "GitHub Actions"**; a check on
+  every pull request fails until it is. After each deploy, the workflow also checks that
+  the live site serves the new manifest. To build the manifest locally, run
+  `npm run offline-manifest`.
   `validation/playwright/data-offline-copy.spec.js` tests the copy with it switched on.
 
 See `docs/connectivity-robustness-plan.md` for the wider plan this is part of.

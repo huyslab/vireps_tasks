@@ -239,3 +239,102 @@ test('a new version downloads only what changed and takes over only from the lau
         await site.close();
     }
 });
+
+/** Asks the worker controlling the page which copy it serves, and how the page was loaded. */
+async function describeSessionPage(page) {
+    return page.evaluate(async () => {
+        const navigation = performance.getEntriesByType('navigation')[0];
+        const { port1, port2 } = new MessageChannel();
+        const answer = new Promise((resolveAnswer) => { port1.onmessage = (event) => resolveAnswer(event.data); });
+        navigator.serviceWorker.controller.postMessage({ type: 'status' }, [port2]);
+        return {
+            navigationType: navigation.type,
+            servedByWorker: navigation.workerStart > 0,
+            recorded: window.offlineCopyVersion,
+            copy: (await answer).version
+        };
+    });
+}
+
+/** Waits for the launcher to report a complete copy, and returns its version. */
+async function prepareOnLauncher(page, site) {
+    await page.goto(`${site.origin}/index.html`);
+    await expect(page.locator('#offlineCopyStatus')).toContainText('Ready to run without internet', { timeout: FILL_TIMEOUT_MS });
+    return page.evaluate(async () => {
+        const registration = await navigator.serviceWorker.getRegistration();
+        const { port1, port2 } = new MessageChannel();
+        const answer = new Promise((resolveAnswer) => { port1.onmessage = (event) => resolveAnswer(event.data); });
+        registration.active.postMessage({ type: 'status' }, [port2]);
+        return (await answer).version;
+    });
+}
+
+// A worker that finishes its first install while a page loads claims that page at once,
+// after the page and some of its scripts came from the network. Being controlled by a
+// complete copy is then no proof the page ran from it. The race is hard to time, so the
+// page is made to report what it would see: a controller, but a navigation no worker
+// answered (workerStart 0).
+test('a session page the worker did not serve reloads from the copy, even when a complete copy controls it', async ({ context, page }) => {
+    test.setTimeout(FILL_TIMEOUT_MS + 120_000);
+    const site = await startMirrorSite();
+    try {
+        await context.addInitScript(() => {
+            window.__enableOfflineCopyForTesting = true;
+            window.__redcapDeviceStatusForTesting = { approved: true };
+            if (location.pathname.endsWith('/experiment.html') && !sessionStorage.getItem('__bypassFaked')) {
+                sessionStorage.setItem('__bypassFaked', '1');
+                const original = performance.getEntriesByType.bind(performance);
+                performance.getEntriesByType = (type) => (type === 'navigation'
+                    ? original(type).map((entry) => ({ ...entry.toJSON(), workerStart: 0 }))
+                    : original(type));
+            }
+        });
+        const version = await prepareOnLauncher(page, site);
+
+        await page.goto(`${site.origin}${SESSION_PATH}`);
+        await expect(page.locator('.jspsych-content')).toBeVisible({ timeout: 30_000 });
+        expect(await describeSessionPage(page)).toEqual({
+            navigationType: 'reload', servedByWorker: true, recorded: version, copy: version
+        });
+    } finally {
+        await site.close();
+    }
+});
+
+test('an update still downloading does not hold up a session that has a complete copy', async ({ context, page }) => {
+    test.setTimeout(FILL_TIMEOUT_MS + 120_000);
+    const site = await startMirrorSite();
+    let releaseHeld = () => {};
+    try {
+        await context.addInitScript(() => {
+            window.__enableOfflineCopyForTesting = true;
+            window.__redcapDeviceStatusForTesting = { approved: true };
+        });
+        const firstVersion = await prepareOnLauncher(page, site);
+
+        // A release lands and the launcher starts downloading it, but the one changed
+        // file never arrives (a stalled connection).
+        let markHeld;
+        const held = new Promise((resolveHeld) => { markHeld = resolveHeld; });
+        await context.route('**/core/utils/app-version.js', (route) => {
+            markHeld();
+            releaseHeld = () => route.continue().catch(() => {});
+        });
+        site.publish('9.9.9-test');
+        await page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update());
+        await held;
+
+        // Staff start a session meanwhile: it runs at once on the complete copy it has,
+        // well within the stalled download's own timeouts.
+        await page.goto(`${site.origin}${SESSION_PATH}`);
+        await expect(page.locator('.jspsych-content')).toBeVisible({ timeout: 15_000 });
+        const session = await describeSessionPage(page);
+        expect(session.recorded).toBe(firstVersion);
+        expect(session.copy).toBe(firstVersion);
+        expect(await page.evaluate(async () => Boolean((await navigator.serviceWorker.getRegistration()).installing)))
+            .toBe(true);
+    } finally {
+        releaseHeld();
+        await site.close();
+    }
+});

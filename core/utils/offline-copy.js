@@ -18,10 +18,26 @@ const STATUS_TIMEOUT_MS = 5000;
 const FILL_TIMEOUT_MS = 6 * 60 * 1000;
 const ACTIVATION_TIMEOUT_MS = 10000;
 
+/**
+ * Whether a service worker answered this page's own navigation. A controller alone does
+ * not show that: a worker that finishes its first install while the page loads claims it
+ * at once, after the page and some of its scripts came from the network. Only a navigation
+ * the worker handled has a non-zero workerStart. A browser that does not report
+ * workerStart at all is taken at its controller's word.
+ * @returns {boolean}
+ */
+function workerServedNavigation() {
+    const navigation = typeof performance !== 'undefined' && performance.getEntriesByType
+        ? performance.getEntriesByType('navigation')[0]
+        : undefined;
+    if (!navigation || typeof navigation.workerStart !== 'number') return true;
+    return navigation.workerStart > 0;
+}
+
 // The worker, if any, that served this page. Captured when this module is first evaluated,
-// before page code can register, update or claim anything; a worker that claims the page
-// later did not serve the files it has already loaded.
-const controllerAtLoad = typeof navigator !== 'undefined' && navigator.serviceWorker
+// before page code can register, update or claim anything.
+const controllerAtLoad = typeof navigator !== 'undefined' && navigator.serviceWorker?.controller
+    && workerServedNavigation()
     ? navigator.serviceWorker.controller
     : null;
 
@@ -46,6 +62,13 @@ export function isOfflineCopySupported() {
  */
 export async function registerOfflineCopy() {
     if (!isOfflineCopySupported()) return null;
+    // register() waits in the registration's job queue behind any install in progress, so
+    // it would not settle until a running (or stalled) download did. An existing
+    // registration is returned at once instead; the launcher asks for updates itself.
+    // Its scope is checked, because getRegistration() also matches a site's root worker.
+    const scope = new URL('./', window.location.href).href;
+    const existing = await navigator.serviceWorker.getRegistration(scope);
+    if (existing?.scope === scope) return existing;
     return navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' });
 }
 
@@ -144,8 +167,9 @@ export async function versionPageLoadedFrom() {
 }
 
 /**
- * Brings the offline copy to a complete state as far as one pass can: waits for an install
- * already running, or refills whatever the active version's cache is missing. Progress
+ * Brings the offline copy to a complete state as far as one pass can: waits for a first
+ * install (or, with checkForUpdate, any install) already running, or refills whatever the
+ * active version's cache is missing. Progress
  * arrives through onOfflineCopyMessage.
  *
  * Outcomes:
@@ -179,7 +203,13 @@ export async function prepareOfflineCopy({ checkForUpdate = false } = {}) {
             await registration.update().catch(() => {});
         }
 
-        if (registration.installing) await settled(registration.installing);
+        // Wait for a first install, which is all there is to run on. An update still
+        // downloading is only worth waiting for on the launcher: the experiment page runs
+        // on the copy it has, so a slow or stalled download cannot hold up a session that
+        // is ready to run. An update that has already finished still takes over (below).
+        if (registration.installing && (checkForUpdate || !registration.active)) {
+            await settled(registration.installing);
+        }
         // A first install passes briefly through "waiting" on its way to active; only a
         // version waiting behind an active one is an update.
         if (registration.waiting && !registration.active) await untilActivated(registration.waiting);
