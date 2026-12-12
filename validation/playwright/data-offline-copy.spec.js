@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { renderManifest } from '../../scripts/build-offline-manifest.mjs';
+import { buildManifest, renderManifest } from '../../scripts/build-offline-manifest.mjs';
 
 /**
  * The offline copy (sw.js, core/utils/offline-copy.js): a data-collecting session starts
@@ -15,8 +15,6 @@ import { renderManifest } from '../../scripts/build-offline-manifest.mjs';
  *
  * The copy is off on development hosts; __enableOfflineCopyForTesting turns it on here.
  * Each test gets a fresh browser context, so a fresh service worker and empty caches.
- * Run offline-manifest.js through `npm run offline-manifest` before this spec after
- * changing any copied file: the service worker rejects files that do not match it.
  */
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -43,7 +41,9 @@ async function startMirrorSite() {
         if (entry !== 'app-version.js') symlinkSync(join(REPO_ROOT, 'core/utils', entry), join(root, 'core/utils', entry));
     }
     writeFileSync(join(root, 'core/utils/app-version.js'), readFileSync(join(REPO_ROOT, 'core/utils/app-version.js')));
-    writeFileSync(join(root, 'offline-manifest.js'), readFileSync(join(REPO_ROOT, 'offline-manifest.js')));
+    // Generated from the working tree, as the deploy workflow generates it from the
+    // published files.
+    writeFileSync(join(root, 'offline-manifest.js'), renderManifest(buildManifest()));
 
     const requests = [];
     let server = null;
@@ -113,11 +113,15 @@ test('a module session waits for a complete offline copy, then runs with no netw
     try {
         await context.addInitScript(() => {
             window.__enableOfflineCopyForTesting = true;
-            // Hold the session at the device check, so the connection can drop just before
-            // the offline copy is first asked for.
-            window.__redcapDeviceStatusForTesting = () => new Promise((resolveStatus) => {
-                window.__approveDevice = () => resolveStatus({ approved: true });
-            });
+            // Hold each tab's first load at the device check, so the connection can drop
+            // just before the offline copy is first asked for. A reload goes straight on.
+            window.__redcapDeviceStatusForTesting = () => {
+                if (sessionStorage.getItem('__deviceCheckHeld')) return { approved: true };
+                sessionStorage.setItem('__deviceCheckHeld', '1');
+                return new Promise((resolveStatus) => {
+                    window.__approveDevice = () => resolveStatus({ approved: true });
+                });
+            };
         });
 
         await page.goto(`${site.origin}${SESSION_PATH}`);
@@ -130,12 +134,29 @@ test('a module session waits for a complete offline copy, then runs with no netw
         await expect(page.locator('#offline-gate-message')).toContainText('not ready to run the session without internet');
         await expect(page.locator('.jspsych-content')).toHaveCount(0);
 
-        // Connection back: Try again fills the copy and the session starts.
+        // Connection back: Try again fills the copy. This page's scripts came from the
+        // network, so the gate reloads it from the copy before the session starts, and the
+        // version it records is the one every file really came from.
         await site.goOnline();
         await page.locator('#offline-gate-retry').click();
-        await expect(page.locator('#offline-gate-overlay')).toBeHidden({ timeout: FILL_TIMEOUT_MS });
-        await expect(page.locator('.jspsych-content')).toBeVisible();
-        expect(await page.evaluate(() => window.offlineCopyVersion)).toMatch(/^[0-9a-f]{12}$/);
+        await expect(page.locator('.jspsych-content')).toBeVisible({ timeout: FILL_TIMEOUT_MS });
+        await expect(page.locator('#offline-gate-overlay')).toBeHidden();
+        const loaded = await page.evaluate(async () => {
+            const navigation = performance.getEntriesByType('navigation')[0];
+            const { port1, port2 } = new MessageChannel();
+            const answer = new Promise((resolveAnswer) => { port1.onmessage = (event) => resolveAnswer(event.data); });
+            navigator.serviceWorker.controller.postMessage({ type: 'status' }, [port2]);
+            return {
+                navigationType: navigation.type,
+                servedByWorker: navigation.workerStart > 0,
+                recorded: window.offlineCopyVersion,
+                copy: (await answer).version
+            };
+        });
+        expect(loaded.navigationType).toBe('reload');
+        expect(loaded.servedByWorker).toBe(true);
+        expect(loaded.recorded).toMatch(/^[0-9a-f]{12}$/);
+        expect(loaded.recorded).toBe(loaded.copy);
 
         // Connection gone again: the session page reopens entirely from the copy.
         await site.goOffline();

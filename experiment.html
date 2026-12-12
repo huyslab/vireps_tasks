@@ -337,12 +337,12 @@
         import { ensureSingleTab } from './core/utils/single-tab.js';
         import {
             describeProgress,
-            getOfflineCopyStatus,
             isOfflineCopySupported,
             onOfflineCopyMessage,
             prepareOfflineCopy,
             registerOfflineCopy,
-            switchToWaitingVersion
+            switchToWaitingVersion,
+            versionPageLoadedFrom
         } from './core/utils/offline-copy.js';
 
         // Registered before anything else can save. A snapshot that cannot be written is the
@@ -543,14 +543,21 @@
             }
         }
 
+        // Marks the one reload the start gate makes to run a session from the copy alone.
+        const GATE_RELOAD_KEY = 'vireps_offline_gate_reload';
+
         /**
          * Start gate: resolves true once every file the session can need is stored on this
          * tablet and verified, so no task can stall on, or show a broken version of, a file
          * it failed to download mid-session. There is no way past it but a complete copy:
          * staff connect to Wi-Fi and tap Try again. Resolves false when the page is about to
-         * reload onto a newer version that finished downloading before the session began.
+         * reload: onto a newer version that finished downloading before the session began,
+         * or because some of this page's own files did not come from the copy (see below).
          */
         async function ensureOfflineCopy() {
+            // Asked before anything below can complete the copy: which copy, if any, this
+            // page and its scripts were loaded from.
+            const loadedFrom = await versionPageLoadedFrom();
             const overlay = document.getElementById('offline-gate-overlay');
             const message = document.getElementById('offline-gate-message');
             const progress = document.getElementById('offline-gate-progress');
@@ -569,7 +576,29 @@
                     progress.hidden = true;
                     message.textContent = 'Checking that everything this session needs is stored on this tablet…';
                     const result = await prepareOfflineCopy();
+                    if (result.state === 'ready' && result.status.version !== loadedFrom) {
+                        // The copy is complete now, but this page loaded some of its scripts
+                        // from the network (a first install, or a copy still being filled),
+                        // which may be another version. Reload once so the session runs on
+                        // the copy alone and records the version it really ran.
+                        if (sessionStorage.getItem(GATE_RELOAD_KEY) !== result.status.version) {
+                            sessionStorage.setItem(GATE_RELOAD_KEY, result.status.version);
+                            message.textContent = 'Opening the session from the stored copy…';
+                            window.location.reload();
+                            return false;
+                        }
+                        message.textContent = 'The session could not be opened from the copy stored on this '
+                            + 'tablet. Tap Try again; if this keeps happening, close the app and open it again.';
+                        retry.hidden = false;
+                        await new Promise((resolve) => {
+                            retry.addEventListener('click', resolve, { once: true });
+                        });
+                        sessionStorage.removeItem(GATE_RELOAD_KEY);
+                        window.location.reload();
+                        return false;
+                    }
                     if (result.state === 'ready') {
+                        sessionStorage.removeItem(GATE_RELOAD_KEY);
                         window.offlineCopyVersion = result.status.version;
                         return true;
                     }
@@ -657,12 +686,10 @@
                     && isOfflineCopySupported()) {
                 if (!(await ensureOfflineCopy())) return;
             } else if (!window.simulating) {
-                registerOfflineCopy().catch((error) => console.warn('Offline copy not registered:', error));
-                getOfflineCopyStatus().then((status) => {
-                    if (status.controlled && status.active?.complete) {
-                        window.offlineCopyVersion = status.active.version;
-                    }
+                versionPageLoadedFrom().then((version) => {
+                    window.offlineCopyVersion = version;
                 }).catch(() => {});
+                registerOfflineCopy().catch((error) => console.warn('Offline copy not registered:', error));
             }
 
             let pendingCount = 0;

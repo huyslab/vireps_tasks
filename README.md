@@ -227,10 +227,11 @@ device** panel shows its state.
   `device_info`.
 - **Developers.** The copy is off on `localhost` and `127.0.0.1`, so local work always
   sees current files. `offline-manifest.js` lists every file in the copy with a
-  fingerprint, and the release workflow regenerates it on every push to `main`. Do not
-  edit it by hand, and pull requests need not regenerate it. To refresh it locally, run
-  `npm run offline-manifest`. `validation/playwright/data-offline-copy.spec.js` tests
-  the copy with it switched on.
+  fingerprint. It is not committed: `.github/workflows/pages.yml` generates it from
+  exactly the files it publishes, on every push to `main`. That workflow is how the site
+  is deployed, so **Settings -> Pages -> Source must be "GitHub Actions"**. To build the
+  manifest locally, run `npm run offline-manifest`.
+  `validation/playwright/data-offline-copy.spec.js` tests the copy with it switched on.
 
 See `docs/connectivity-robustness-plan.md` for the wider plan this is part of.
 

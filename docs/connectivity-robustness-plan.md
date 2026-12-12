@@ -115,9 +115,10 @@ scope `./`).
   endpoints, which are never cached.
 - *Versioning*: `scripts/build-offline-manifest.mjs` writes `offline-manifest.js`: the
   release version, a SHA-256 fingerprint per file, and one version hash over the lot.
-  The repo has no build step, so the release workflow regenerates it on every push to
-  `main` (inside the release commit when there is one, as its own `[skip ci]` commit
-  otherwise), and a unit test fails if the committed file is stale.
+  It is not committed. The Pages deploy workflow (`.github/workflows/pages.yml`)
+  generates it from exactly the files it publishes, so it cannot drift from them and
+  does not depend on the Release workflow succeeding. Files GitHub Pages' Jekyll build
+  never publishes (names starting with `_` or `.`) are left out.
 
 This one change fixes G1. The installed app can then start, reload and resume with no
 network at all.

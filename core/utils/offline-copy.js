@@ -18,6 +18,13 @@ const STATUS_TIMEOUT_MS = 5000;
 const FILL_TIMEOUT_MS = 6 * 60 * 1000;
 const ACTIVATION_TIMEOUT_MS = 10000;
 
+// The worker, if any, that served this page. Captured when this module is first evaluated,
+// before page code can register, update or claim anything; a worker that claims the page
+// later did not serve the files it has already loaded.
+const controllerAtLoad = typeof navigator !== 'undefined' && navigator.serviceWorker
+    ? navigator.serviceWorker.controller
+    : null;
+
 /**
  * Whether this page should use the offline copy at all.
  * @returns {boolean}
@@ -123,23 +130,17 @@ async function untilActivated(worker) {
 }
 
 /**
- * The state of the offline copy this page runs on, without changing anything.
- * @returns {Promise<{supported: boolean, active?: Object|null, updateReady?: boolean,
- *   updating?: boolean, controlled?: boolean}>}
+ * The version of the offline copy this page and all its files were loaded from, or null
+ * when some of them may have come from the network instead: the page was not controlled
+ * when it loaded (a first install), or the copy controlling it was still incomplete
+ * (missing files fall through to the network). Call it before anything can complete the
+ * copy, which is to say before prepareOfflineCopy().
+ * @returns {Promise<string|null>}
  */
-export async function getOfflineCopyStatus() {
-    const registration = await registerOfflineCopy().catch(() => null);
-    if (!registration) return { supported: false };
-    const active = registration.active
-        ? await askWorker(registration.active, { type: 'status' }, STATUS_TIMEOUT_MS).catch(() => null)
-        : null;
-    return {
-        supported: true,
-        active,
-        updateReady: Boolean(registration.waiting),
-        updating: Boolean(registration.installing),
-        controlled: Boolean(navigator.serviceWorker.controller)
-    };
+export async function versionPageLoadedFrom() {
+    if (!controllerAtLoad) return null;
+    const status = await askWorker(controllerAtLoad, { type: 'status' }, STATUS_TIMEOUT_MS).catch(() => null);
+    return status?.complete ? status.version : null;
 }
 
 /**

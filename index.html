@@ -277,7 +277,7 @@
 
     <script type="module">
         // Reopening setup must retry earlier uploads without launching a new module.
-        import { getPendingCount } from './core/utils/data-queue.js';
+        import { readPendingCount } from './core/utils/data-queue.js';
         import { normalizeParticipantCode, participantCodeValidationError } from './core/utils/participant-code.js';
         import { prepareCompletionReceipt } from './core/utils/completion-receipt.js';
         import { ensureSingleTab } from './core/utils/single-tab.js';
@@ -362,7 +362,16 @@
         }
 
         async function showUnsentData() {
-            const count = await getPendingCount();
+            let count;
+            try {
+                count = await readPendingCount();
+            } catch (error) {
+                console.error('Could not read the upload queue:', error);
+                unsentDataStatus.dataset.tone = 'problem';
+                unsentDataStatus.textContent = 'Unknown. The upload queue on this device could not be read, '
+                    + 'so earlier sessions may not have reached REDCap. Tell the study team.';
+                return;
+            }
             unsentDataStatus.dataset.tone = count > 0 ? 'problem' : 'ok';
             unsentDataStatus.textContent = count === 0
                 ? 'None. Everything collected on this device has reached REDCap.'
