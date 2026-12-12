@@ -304,7 +304,8 @@
             getPendingCount,
             isQueueAvailable,
             onStorageFailure,
-            participantIdValidationError
+            participantIdValidationError,
+            removeTaskProgress
         } from '@utils/index.js';
         import { isDebugParticipantId, normalizeParticipantCode, participantCodeValidationError } from './core/utils/participant-code.js';
         import { readCompletionReceipt } from './core/utils/completion-receipt.js';
@@ -382,6 +383,10 @@
             // Orientation is owned by the shared task wrapper rather than an individual
             // task, so the demo shell resets it after invoking the task's own cleanup hook.
             document.body.removeAttribute('data-preferred-orientation');
+
+            // Likewise the task progress bar sits on <body>, and aborting the task skips
+            // the timeline hook that would normally take it down.
+            removeTaskProgress();
         }
 
         demoSkipButton.addEventListener('click', () => {

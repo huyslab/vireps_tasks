@@ -13,6 +13,9 @@ import {
   shuffleArray,
   kickOut,
   fullscreen_prompt,
+  showTaskProgress,
+  updateTaskProgress,
+  completeTaskProgress,
 } from '@utils/index.js';
 import { prepareGoNoGoInstructions } from './instructions.js';
 
@@ -149,6 +152,11 @@ export async function createGoNoGoTimeline(settings) {
     timeline.push(...prepareGoNoGoInstructions(settings, practiceFiles));
   }
 
+  // Main-task trials only: practice runs before the progress line appears.
+  const totalTrials = structure.reduce((n, trials) => n + trials.length, 0);
+  const countDone = () => jsPsych.data.get().filter({ trialphase: 'go_no_go' }).count();
+
+  const blocks = [];
   structure.forEach((trials, blockIndex) => {
     const blockNumber = blockIndex + 1;
 
@@ -174,7 +182,7 @@ export async function createGoNoGoTimeline(settings) {
       };
     });
 
-    timeline.push({
+    blocks.push({
       timeline: [
         kickOut(settings),
         fullscreen_prompt,
@@ -216,8 +224,10 @@ export async function createGoNoGoTimeline(settings) {
             face_ethnicity: jsPsych.timelineVariable('face_ethnicity'),
             face_gender: jsPsych.timelineVariable('face_gender'),
           },
+          on_start: () => showTaskProgress(countDone(), totalTrials),
           on_finish: (data) => {
-            const n = jsPsych.data.get().filter({ trialphase: 'go_no_go' }).count();
+            const n = countDone();
+            updateTaskProgress(n, totalTrials);
             if (n % 40 === 0) saveDataREDCap();
           },
         },
@@ -226,6 +236,8 @@ export async function createGoNoGoTimeline(settings) {
       on_start: () => updateState(`go_no_go_block_${blockNumber}_start`),
     });
   });
+
+  timeline.push({ timeline: blocks, on_timeline_finish: completeTaskProgress });
 
   return timeline;
 }
