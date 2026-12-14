@@ -237,6 +237,26 @@ device** panel shows its state.
 
 See `docs/connectivity-robustness-plan.md` for the wider plan this is part of.
 
+## Saving data on a spotty connection
+
+- **Every trial is saved on the tablet the moment it ends**, and uploaded to REDCap
+  whenever there is a connection. Uploads restart by themselves as soon as Wi-Fi comes
+  back or the screen is switched on again. Large uploads are compressed, so a whole
+  module is about 10-30 KB on the wire rather than 300-500 KB (needs the relay deployed:
+  `infrastructure/redcap-relay/README.md`, *Compressed data*).
+- **The end screen says whether the module has been uploaded.** Under *Thank you. Please
+  call the experimenter.*, staff see *Saved on this device ✓ · Uploaded ✓*, or *Not
+  uploaded yet*. In that case keep the app open on Wi-Fi, or open it again on Wi-Fi
+  later; the launcher's **This device** panel also counts sessions waiting to upload.
+- **If the app closes mid-module** (a crash, a force-stop, a flat battery), what was
+  done so far is uploaded the next time the app opens, under the same REDCap record. It
+  only ever adds to what REDCap already holds. If the launcher cannot check such a
+  session, *Unsent data* says *Unknown*: tell the study team. Picking the module up where
+  it stopped is not built yet (plan, phase C).
+- **Developers.** `core/utils/sitting-journal.js` keeps each sitting's trials on the
+  device; `core/utils/data-queue.js` is the outbox and the only sender.
+  `validation/playwright/data-sitting-journal.spec.js` tests both against a mocked relay.
+
 ## Enrol a data-collection device
 
 Only enrolled browsers save experiment data to REDCap. An unenrolled browser can still run

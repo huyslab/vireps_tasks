@@ -1,9 +1,14 @@
 import { preventRefresh} from "./participation-validation.js"
 import { submitRecord } from "./data-queue.js"
 import { createREDCapRecordId } from "./participant-id.js"
+import { buildRedcapPayload } from "./redcap-record.js"
+import { recordSnapshot } from "./sitting-journal.js"
 import { stopScreenWakeLock } from "./wake-lock.js"
 
 let finalSaveGeneration = 0;
+// The newest final save (endExperiment), for the end screen's upload status.
+let latestFinalSave = null;
+let snapshotsWhenHiddenStarted = false;
 
 /**
  * Data handling and communication utilities
@@ -92,43 +97,98 @@ function updateState(state, save_data = true) {
  */
 async function saveDataREDCap() {
 
-    // Get data, remove stimulus string to reduce payload size
-    const jspsych_data = jsPsych.data.get().ignore('stimulus').json();
+    // Trial rows without the stimulus HTML, to keep the payload small. jsPsych hands back
+    // its live collections, so everything about them is read here, before any await:
+    // trials that finish while the snapshot is being stored must not count as in it.
+    const trials = jsPsych.data.get();
+    const jspsych_data = trials.ignore('stimulus').json();
+    const last_trial_index = trials.last(1).values()[0]?.trial_index ?? -1;
 
-    // Get interaction data (mouse movements, focus changes, etc.)
-    const interaction_data = jsPsych.data.getInteractionData().json();
+    // Interaction data (focus changes, fullscreen exits).
+    const interactions = jsPsych.data.getInteractionData();
+    const interaction_count = interactions.count();
 
-    // Combine interaction data with jsPsych data. Device info (set once by logDeviceInfo)
-    // is sent as its own field rather than repeated on every trial via addProperties.
-    const combined_data = JSON.stringify([
-        {
-            interaction_data: interaction_data,
-            jspsych_data: jspsych_data,
-            device_info: window.deviceInfo || null
-        }
-    ]);
+    // Device info (set once by logDeviceInfo) is sent as its own field rather than
+    // repeated on every trial via addProperties.
+    const content = {
+        interaction_data: interactions.json(),
+        jspsych_data,
+        device_info: window.deviceInfo || null
+    };
 
     const record_id = createREDCapRecordId(window.participantID, window.module_start_time);
 
-    const redcap_record = JSON.stringify([{
-        record_id: record_id,
+    // Only endExperiment arms the completion marker. Checkpoints, breaks, and interrupted
+    // modules must never request a completion email. Keep it on later snapshots too, so
+    // replacing an offline final snapshot cannot lose the request.
+    const final = finalSaveGeneration > 0;
+    const payload = buildRedcapPayload(currentSitting(record_id), content, final);
+
+    console.log("Saving REDCap snapshot:", record_id);
+
+    const outcome = await submitRecord(record_id, payload, { completed: final });
+    // The journal keeps this snapshot after the outbox has sent and deleted it, so a page
+    // that closes later can still be rebuilt from it (sitting-journal.js). Written after
+    // the outbox, so the snapshot's safety never depends on the journal, and tagged with
+    // the outbox's version: if this write fails, the journal's copy is older than what the
+    // outbox accepted, and recovery then never rebuilds from it.
+    if (outcome.stored) {
+        await recordSnapshot(record_id, {
+            ...content,
+            last_trial_index,
+            interaction_count,
+            version: outcome.version
+        }, final);
+    }
+    return outcome;
+}
+
+/**
+ * Who and what the running sitting is, as its REDCap record names them.
+ * @param {string} record_id
+ */
+function currentSitting(record_id) {
+    return {
+        record_id,
         participant_id: window.participantID,
         sitting_start_time: window.module_start_time,
         session: window.session,
         module: window.module,
-        ...(window.clinicianEmail ? { clinician_email: window.clinicianEmail } : {}),
-        // Only endExperiment arms this marker. Checkpoints, breaks, and interrupted
-        // modules must never request a completion email. Keep it on later snapshots
-        // too, so replacing an offline final snapshot cannot lose the request.
-        ...(finalSaveGeneration > 0 ? {
-            module_completed: true
-        } : {}),
-        data: combined_data
-    }]);
+        clinician_email: window.clinicianEmail || undefined
+    };
+}
 
-    console.log("Saving REDCap snapshot:", record_id);
+/**
+ * Takes a snapshot when the page is hidden: a screen lock, a switch to another app, or the
+ * page closing. On Android this is the last moment a page can rely on running, and the
+ * snapshot starts uploading at once. One snapshot per hide (pagehide usually follows
+ * visibilitychange), and none after the module's final save. Every finished trial is in
+ * the sitting journal already; this gets it on its way to REDCap. Started once, by
+ * enterExperiment.
+ */
+function startSnapshotsWhenHidden() {
+    if (snapshotsWhenHiddenStarted) return;
+    snapshotsWhenHiddenStarted = true;
+    let takenForThisHide = false;
+    const snapshot = () => {
+        if (takenForThisHide || finalSaveGeneration > 0 || !window.module_start_time) return;
+        takenForThisHide = true;
+        saveDataREDCap().catch(() => {});
+    };
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') snapshot();
+        else takenForThisHide = false;
+    });
+    window.addEventListener('pagehide', snapshot);
+}
 
-    return submitRecord(record_id, redcap_record);
+/**
+ * The module's final save, once endExperiment has started it: resolves like
+ * saveDataREDCap(). Null before then, and on pages that never end a module.
+ * @returns {Promise<{stored: boolean, version: number|null}>|null}
+ */
+function finalSave() {
+    return latestFinalSave;
 }
 
 /**
@@ -150,6 +210,7 @@ function endExperiment() {
     window.addEventListener('beforeunload', preventRefresh);
 
     const persistence = saveDataREDCap();
+    latestFinalSave = persistence;
 
     // The outbox is what makes leaving safe: once the final snapshot is durably stored it
     // will be delivered, so do not make the participant wait for the network. The guard
@@ -171,5 +232,7 @@ export {
     postToParent,
     updateState,
     saveDataREDCap,
+    startSnapshotsWhenHidden,
+    finalSave,
     endExperiment
 };

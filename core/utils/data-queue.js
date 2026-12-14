@@ -53,13 +53,27 @@ const RETRY_MAX_DELAY_MS = 30000;
 // Lambda's Timeout in infrastructure/redcap-relay/template.yaml (30 s), with margin for the
 // REDCap calls that invocation already made. See markInFlight().
 const IN_FLIGHT_LEASE_MS = 45000;
+// Snapshots whose data is larger than this are sent gzip-compressed (plan, B6). Trial data
+// compresses about 25-fold, and on a weak connection a module's 400-500 KB body may never
+// get through before the request times out. Smaller ones gain nothing from it.
+const COMPRESS_DATA_ABOVE_CHARS = 16 * 1024;
+const COMPRESSED_ENCODING = 'gzip-base64';
+// What a relay deployed before compression existed answers a compressed snapshot with.
+const RELAY_WANTS_PLAIN_DATA = 'Record data must be a string';
 const IN_FLIGHT_KEY_PREFIX = 'in_flight:';
+// accepted:<record_id> -> { version, completed }: the newest snapshot this outbox accepted for
+// a record, kept after it is sent. Written in the same transaction as the snapshot itself.
+const ACCEPTED_KEY_PREFIX = 'accepted:';
 
 let dbPromise = null;
 let activeFlush = null;
 let flushRequested = false;
 let retryTimer = null;
 let retryAttempt = 0;
+let deviceVerdict = null;
+// Set once the relay has turned down a compressed snapshot as one it does not understand:
+// the rest of this page sends plain.
+let relaySendsPlainOnly = false;
 const storageFailureHandlers = new Set();
 
 /**
@@ -191,22 +205,37 @@ async function requestPersistentStorage() {
  * later cumulative save supersedes the previous one rather than piling up). Version
  * allocation and the replacement share one transaction, making the single origin-wide
  * counter monotonic across records, reloads, and tabs.
+ *
+ * The same transaction records the snapshot as the record's accepted one (see
+ * readAcceptedRecord), so there is never a moment where the outbox holds or has sent a
+ * snapshot it has no note of.
  * @param {string} record_id
  * @param {string} payload - Already-serialized JSON body to POST.
- * @returns {Promise<Object>} The versioned entry that was stored.
+ * @param {{completed?: boolean, expectedVersion?: number|null}} [options] - completed: the
+ *   snapshot requests the completion email. expectedVersion: write only if the record's
+ *   accepted snapshot is still this version (null: none yet), checked in this transaction.
+ * @returns {Promise<Object|null>} The versioned entry that was stored, or null when
+ *   expectedVersion no longer held and nothing was written.
  * @throws If the record could not be stored, so the caller never mistakes an unstored
  *   snapshot for a safe one.
  */
-async function enqueueRecord(record_id, payload) {
+async function enqueueRecord(record_id, payload, { completed = false, expectedVersion } = {}) {
     const db = await openDB();
     return await new Promise((resolve, reject) => {
         const tx = db.transaction([STORE_NAME, METADATA_STORE_NAME], 'readwrite');
         const queueStore = tx.objectStore(STORE_NAME);
         const metadataStore = tx.objectStore(METADATA_STORE_NAME);
         const versionRequest = metadataStore.get(VERSION_COUNTER_KEY);
+        const acceptedRequest = metadataStore.get(ACCEPTED_KEY_PREFIX + record_id);
         let entry = null;
 
-        versionRequest.onsuccess = () => {
+        // Requests in one transaction succeed in the order they were made, so the version
+        // counter has been read by the time this runs.
+        acceptedRequest.onsuccess = () => {
+            const accepted = acceptedRequest.result;
+            if (expectedVersion !== undefined && (accepted?.version ?? null) !== expectedVersion) {
+                return;
+            }
             const storedVersion = Number.isSafeInteger(versionRequest.result?.last_version)
                 ? versionRequest.result.last_version
                 : 0;
@@ -218,6 +247,12 @@ async function enqueueRecord(record_id, payload) {
                 version
             };
             metadataStore.put({ key: VERSION_COUNTER_KEY, last_version: version });
+            metadataStore.put({
+                key: ACCEPTED_KEY_PREFIX + record_id,
+                version,
+                // Sticky, as the completion request is on later snapshots (saveDataREDCap).
+                completed: Boolean(completed || accepted?.completed)
+            });
             queueStore.put(entry);
         };
 
@@ -333,6 +368,73 @@ async function listQueuedRecords() {
 }
 
 /**
+ * The snapshot of one record waiting to be sent, or null once REDCap has confirmed the
+ * newest snapshot for it (or nothing was ever queued). A queued record is always the
+ * newest snapshot written for it: each save replaces the one before.
+ * @param {string} record_id
+ * @returns {Promise<{record_id: string, payload: string, queued_at: string, version: number}|null>}
+ * @throws If the outbox cannot be read, so "not queued" is never mistaken for "sent".
+ */
+async function readQueuedRecord(record_id) {
+    const db = await openDB();
+    return await new Promise((resolve, reject) => {
+        const request = db.transaction(STORE_NAME, 'readonly')
+            .objectStore(STORE_NAME)
+            .get(record_id);
+        request.onsuccess = () => resolve(request.result || null);
+        request.onerror = () => reject(request.error);
+    });
+}
+
+/**
+ * The newest snapshot this outbox accepted for a record, whether it is still queued or
+ * already sent: its version and whether it requested the completion email. Null if no
+ * snapshot was ever stored for the record (or the note was purged with its sitting).
+ *
+ * Rebuilding a record from elsewhere (sitting-journal.js) needs this: a sent snapshot is
+ * no longer in the queue, and a rebuild that replaced it in REDCap with less must never
+ * be sent.
+ * @param {string} record_id
+ * @returns {Promise<{version: number, completed: boolean}|null>}
+ * @throws If the outbox cannot be read, so "never stored" is never mistaken for "sent".
+ */
+async function readAcceptedRecord(record_id) {
+    const db = await openDB();
+    const accepted = await new Promise((resolve, reject) => {
+        const request = db.transaction(METADATA_STORE_NAME, 'readonly')
+            .objectStore(METADATA_STORE_NAME)
+            .get(ACCEPTED_KEY_PREFIX + record_id);
+        request.onsuccess = () => resolve(request.result || null);
+        request.onerror = () => reject(request.error);
+    });
+    return accepted && { version: accepted.version, completed: Boolean(accepted.completed) };
+}
+
+/**
+ * Drops the note of a record's accepted snapshot once nothing of it is left to send.
+ * Checked and deleted in one transaction.
+ * @param {string} record_id
+ * @returns {Promise<boolean>} False, with nothing deleted, while the record is still queued.
+ * @throws If the outbox cannot be read or written.
+ */
+async function forgetSentRecord(record_id) {
+    const db = await openDB();
+    return await new Promise((resolve, reject) => {
+        const tx = db.transaction([STORE_NAME, METADATA_STORE_NAME], 'readwrite');
+        let forgotten = false;
+        const queued = tx.objectStore(STORE_NAME).count(record_id);
+        queued.onsuccess = () => {
+            if (queued.result > 0) return;
+            tx.objectStore(METADATA_STORE_NAME).delete(ACCEPTED_KEY_PREFIX + record_id);
+            forgotten = true;
+        };
+        tx.oncomplete = () => resolve(forgotten);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('Outbox transaction aborted'));
+    });
+}
+
+/**
  * Number of submissions currently in the outbox, unconfirmed by REDCap.
  * @returns {Promise<number>}
  * @throws If the outbox cannot be read. Use this wherever "none" would be taken as a
@@ -369,10 +471,53 @@ if (typeof window !== 'undefined') {
     window.getPendingSubmissionsCount = getPendingCount;
 }
 
+function toBase64(bytes) {
+    let binary = '';
+    for (let start = 0; start < bytes.length; start += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
+    }
+    return btoa(binary);
+}
+
 /**
- * Performs a single POST to the REDCap Lambda endpoint. Treats a non-2xx response as a
- * failure so an HTTP-level error is retried. The request is bounded so a half-open
- * connection cannot hold the outbox indefinitely.
+ * The request body with the record's data gzip-compressed and base64-encoded, as
+ * { encoding: 'gzip-base64', content }, which the relay unpacks before anything reaches
+ * REDCap (infrastructure/redcap-relay). Null when the snapshot goes as stored: small data,
+ * a browser without CompressionStream, a relay that only takes plain data, or compression
+ * that failed. Best effort: it never stops a snapshot from being sent. Done at sending time,
+ * so the outbox, the journal and every reader of them keep the plain payload.
+ * @param {string} payload
+ * @returns {Promise<string|null>}
+ */
+async function compressedBody(payload) {
+    if (relaySendsPlainOnly || typeof CompressionStream !== 'function') return null;
+    try {
+        const records = JSON.parse(payload);
+        const data = records?.[0]?.data;
+        if (typeof data !== 'string' || data.length <= COMPRESS_DATA_ABOVE_CHARS) return null;
+        const gzipped = new Blob([data]).stream().pipeThrough(new CompressionStream('gzip'));
+        const bytes = new Uint8Array(await new Response(gzipped).arrayBuffer());
+        records[0].data = { encoding: COMPRESSED_ENCODING, content: toBase64(bytes) };
+        return JSON.stringify(records);
+    } catch (error) {
+        console.warn('data-queue: could not compress a snapshot; sending it plain:', error);
+        return null;
+    }
+}
+
+/** Whether a failed response is a relay saying it takes only plain data. */
+async function relayWantsPlainData(response) {
+    if (response.status !== 400) return false;
+    const body = await response.clone().json().catch(() => null);
+    return body?.error === RELAY_WANTS_PLAIN_DATA;
+}
+
+/**
+ * Performs a single delivery of a snapshot to the REDCap Lambda endpoint, compressed when
+ * it is large (compressedBody). A relay that does not take compressed data yet gets the
+ * plain snapshot straight away, so the relay and the app can be deployed in either order.
+ * Treats a non-2xx response as a failure so an HTTP-level error is retried. The request is
+ * bounded so a half-open connection cannot hold the outbox indefinitely.
  * @param {string} record_id
  * @param {string} payload
  * @returns {Promise<*>} Parsed JSON response body, or null if the body wasn't JSON.
@@ -389,17 +534,29 @@ async function sendOnce(record_id, payload) {
         controller.abort();
     }, timeoutMs);
 
+    // Each attempt is signed afresh: the relay accepts a signature's nonce only once.
+    const post = async (body) => fetch(REDCAP_ENDPOINT, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            ...(await createSignedRequestHeaders(record_id))
+        },
+        body,
+        signal: controller.signal
+    });
+
     try {
-        const signedHeaders = await createSignedRequestHeaders(record_id);
-        const response = await fetch(REDCAP_ENDPOINT, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                ...signedHeaders
-            },
-            body: payload,
-            signal: controller.signal
-        });
+        const compressed = await compressedBody(payload);
+        let response = await post(compressed ?? payload);
+        if (compressed && await relayWantsPlainData(response)) {
+            relaySendsPlainOnly = true;
+            console.warn('data-queue: the relay does not take compressed snapshots yet; sending them plain');
+            // The lease drainOnce took dates from before the first request. Renewed, it
+            // keeps every page from sending this record again for the whole life of the
+            // plain request's relay invocation, however long the refusal took to arrive.
+            await markInFlight(record_id, true);
+            response = await post(payload);
+        }
         if (!response.ok) {
             if (response.status === 401 || response.status === 403) {
                 // The credential this sender is producing is not being accepted. The
@@ -456,6 +613,26 @@ function isCollectionSuppressed() {
 }
 
 /**
+ * Whether the relay may receive this device's data, on a page that checks the device
+ * itself: the setup page, which opts in with <body data-verify-device-before-upload>.
+ * Experiment pages decide demo mode themselves (isCollectionSuppressed) and always get
+ * true here. Asked once per page load. Only a confirmed verdict refuses: an unavailable one
+ * reports approved (see getDeviceAuthorizationStatus), so an offline or briefly unreachable
+ * relay never holds back a legitimate upload.
+ * @returns {Promise<boolean>}
+ */
+function deviceAllowsUploads() {
+    if (!document.body?.hasAttribute('data-verify-device-before-upload')) {
+        return Promise.resolve(true);
+    }
+    deviceVerdict ??= getDeviceAuthorizationStatus().then(
+        (status) => status.approved,
+        () => true
+    );
+    return deviceVerdict;
+}
+
+/**
  * Whether sending is currently possible. Only ever suppresses transmission - anything this
  * rejects stays in the outbox and is retried later.
  * @returns {Promise<boolean>}
@@ -465,6 +642,11 @@ async function canSend() {
     // A suppressed session stores nothing, but a backlog from an earlier one may still be
     // here - and must stay here while the device is unapproved.
     if (isCollectionSuppressed()) {
+        return false;
+    }
+    // Every send goes through here, whatever asked for it: the first pass on page load, a
+    // record queued later (a recovered sitting, say), a retry, the connection returning.
+    if (!(await deviceAllowsUploads())) {
         return false;
     }
     return await hasDeviceIdentity();
@@ -588,6 +770,21 @@ function scheduleRetry(allConfirmed) {
 }
 
 /**
+ * Sends at once when the connection is likely back: the browser reports it is online again,
+ * or the page becomes visible (a tablet waking, staff switching back to the app). Without
+ * this the sender could sit out up to RETRY_MAX_DELAY_MS of backoff after the link returned.
+ * The backoff starts again from its shortest step, since the outage it measured is over.
+ */
+function retryNow() {
+    if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+    }
+    retryAttempt = 0;
+    requestFlush();
+}
+
+/**
  * Registers a listener for a snapshot that could not be stored, and returns a function that
  * unregisters it.
  *
@@ -629,12 +826,14 @@ function reportStorageFailure(record_id, error) {
  * onStorageFailure() listeners.
  *
  * Resolves with stored:false, having written nothing, for a session that must not hold data
- * at all (see isCollectionSuppressed).
+ * at all (see isCollectionSuppressed), and with stored:false and superseded:true when
+ * options.expectedVersion no longer held.
  * @param {string} record_id
  * @param {string} payload - Already-serialized JSON body to POST.
- * @returns {Promise<{stored: boolean, version: number|null}>}
+ * @param {{completed?: boolean, expectedVersion?: number|null}} [options] - See enqueueRecord.
+ * @returns {Promise<{stored: boolean, version: number|null, superseded?: boolean}>}
  */
-async function submitRecord(record_id, payload) {
+async function submitRecord(record_id, payload, options = {}) {
     if (!(await ensureSingleTab())) {
         throw new Error('Another VIREPS tab is already open, or this browser cannot safely run the tasks.');
     }
@@ -643,28 +842,31 @@ async function submitRecord(record_id, payload) {
     }
     let entry;
     try {
-        entry = await enqueueRecord(record_id, payload);
+        entry = await enqueueRecord(record_id, payload, options);
     } catch (error) {
         reportStorageFailure(record_id, error);
         throw error;
+    }
+    if (!entry) {
+        return { stored: false, version: null, superseded: true };
     }
     requestFlush();
     return { stored: true, version: entry.version };
 }
 
-// Retry anything left by an earlier session as soon as this page loads. Experiment pages
-// decide demo mode themselves; the setup page never does, so it opts in with
-// <body data-verify-device-before-upload> and the relay is asked first. A backlog then
-// stays put on a device the relay has confirmed is unapproved, rather than being sent only
-// to be rejected. An unavailable verdict reports approved, so an offline or briefly
-// unreachable relay never holds back a legitimate retry.
+// Retry anything left by an earlier session as soon as this page loads. On the setup page
+// the relay is asked about the device first (deviceAllowsUploads), and canSend() holds
+// every send until it answers: a backlog stays put on a device the relay has confirmed is
+// unapproved, rather than being sent only to be rejected.
 if (typeof window !== 'undefined') {
     ensureSingleTab().then(async (allowed) => {
         if (!allowed) return;
         requestPersistentStorage();
-        if (document.body?.hasAttribute('data-verify-device-before-upload')
-                && await hasDeviceIdentity()
-                && !(await getDeviceAuthorizationStatus()).approved) {
+        window.addEventListener('online', retryNow);
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') retryNow();
+        });
+        if (!(await deviceAllowsUploads())) {
             console.warn('data-queue: this device is not approved; leaving queued records in place');
             return;
         }
@@ -677,7 +879,12 @@ export {
     flushQueue,
     getPendingCount,
     readPendingCount,
+    readQueuedRecord,
+    readAcceptedRecord,
+    forgetSentRecord,
+    deviceAllowsUploads,
     listQueuedRecords,
+    isCollectionSuppressed,
     isQueueAvailable,
     isDevHost,
     onStorageFailure

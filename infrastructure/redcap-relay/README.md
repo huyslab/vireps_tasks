@@ -19,6 +19,21 @@ the JSON payload before using its privileged REDCap token.
 An unapproved browser can still run the task in demo mode, but `data-queue.js` neither sends
 nor persists demo data.
 
+## Compressed data
+
+A snapshot whose `data` is over 16 KB arrives with `data` as
+`{"encoding": "gzip-base64", "content": "<base64 of the gzipped UTF-8 string>"}`. Every
+module's final snapshot is that large. The relay unpacks it (`unpack_data`) and uploads
+exactly the string the browser stored, so REDCap's `data` file is the same either way. A
+module's 300-500 KB body becomes 10-30 KB, which gets through a weak connection before the
+browser's 30 s request timeout. Content that is not valid base64 or gzip, or that unpacks
+to more than 32 MB, is rejected with a 400 before anything is written.
+
+The relay and the browser can be deployed in either order. A relay from before this change
+answers a compressed snapshot with 400 `Record data must be a string`. The browser then
+sends that snapshot plain at once, and keeps to plain data until the page is reloaded.
+Compression takes effect on tablets once this relay is deployed.
+
 ## REDCap fields
 
 The target REDCap project must contain:

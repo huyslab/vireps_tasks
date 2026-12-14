@@ -1,6 +1,8 @@
+import base64
 import io
 import json
 import re
+import zlib
 from os import environ
 
 import requests
@@ -59,6 +61,45 @@ def valid_email(value):
             and EMAIL_PATTERN.fullmatch(value) is not None)
 
 
+# Large snapshots arrive gzip-compressed and base64-encoded (core/utils/data-queue.js):
+# trial data compresses about 25-fold, and a large body may never get through a weak
+# connection in time.
+COMPRESSED_ENCODING = "gzip-base64"
+# Far above any module's data (about 0.5 MB), and a bound on what a small compressed body
+# may unpack to.
+MAX_DATA_BYTES = 32 * 1024 * 1024
+
+
+class InvalidData(ValueError):
+    pass
+
+
+def unpack_data(value):
+    """The record's data as the string REDCap stores: sent as a string, or compressed as
+    {"encoding": "gzip-base64", "content": <base64 of the gzipped UTF-8 string>}."""
+    if isinstance(value, str):
+        return value
+    if not (isinstance(value, dict)
+            and value.get("encoding") == COMPRESSED_ENCODING
+            and isinstance(value.get("content"), str)):
+        raise InvalidData("Record data must be a string or gzip-base64 content")
+    try:
+        # ValueError covers binascii.Error and content that is not ASCII at all.
+        compressed = base64.b64decode(value["content"], validate=True)
+        decompressor = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
+        raw = decompressor.decompress(compressed, MAX_DATA_BYTES)
+    except (ValueError, zlib.error) as error:
+        raise InvalidData("Record data could not be decompressed") from error
+    if decompressor.unconsumed_tail:
+        raise InvalidData("Record data is too large once decompressed")
+    if not decompressor.eof or decompressor.unused_data:
+        raise InvalidData("Record data could not be decompressed")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise InvalidData("Record data could not be decompressed") from error
+
+
 def upload_file_to_redcap(record, file_content):
     token = environ.get("REDCAP_API_TOKEN")
     redcap_url = environ.get("REDCAP_URL")
@@ -105,8 +146,10 @@ def lambda_handler(event, context):
     if authorized_record_id != record.get("record_id"):
         return lambda_response(403, {"error": "Record is not authorized"})
 
-    if not isinstance(record.get("data"), str):
-        return lambda_response(400, {"error": "Record data must be a string"})
+    try:
+        record_data = unpack_data(record.get("data"))
+    except InvalidData as error:
+        return lambda_response(400, {"error": str(error)})
 
     if "clinician_email" in record and not valid_email(record["clinician_email"]):
         return lambda_response(400, {"error": "Clinician email must be a single valid address"})
@@ -171,8 +214,7 @@ def lambda_handler(event, context):
         )
 
     record_id = record["record_id"]
-    jspsych_data = record["data"]
-    file_upload_response = upload_file_to_redcap(record_id, jspsych_data)
+    file_upload_response = upload_file_to_redcap(record_id, record_data)
     print(f"File upload status: {file_upload_response.status_code}")
     print(f"File upload response: {file_upload_response.text}")
 
