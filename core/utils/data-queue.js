@@ -483,25 +483,26 @@ function toBase64(bytes) {
  * The request body with the record's data gzip-compressed and base64-encoded, as
  * { encoding: 'gzip-base64', content }, which the relay unpacks before anything reaches
  * REDCap (infrastructure/redcap-relay). Null when the snapshot goes as stored: small data,
- * a browser without CompressionStream, or a relay that only takes plain data. Done at
- * sending time, so the outbox, the journal and every reader of them keep the plain payload.
+ * a browser without CompressionStream, a relay that only takes plain data, or compression
+ * that failed. Best effort: it never stops a snapshot from being sent. Done at sending time,
+ * so the outbox, the journal and every reader of them keep the plain payload.
  * @param {string} payload
  * @returns {Promise<string|null>}
  */
 async function compressedBody(payload) {
     if (relaySendsPlainOnly || typeof CompressionStream !== 'function') return null;
-    let records;
     try {
-        records = JSON.parse(payload);
+        const records = JSON.parse(payload);
+        const data = records?.[0]?.data;
+        if (typeof data !== 'string' || data.length <= COMPRESS_DATA_ABOVE_CHARS) return null;
+        const gzipped = new Blob([data]).stream().pipeThrough(new CompressionStream('gzip'));
+        const bytes = new Uint8Array(await new Response(gzipped).arrayBuffer());
+        records[0].data = { encoding: COMPRESSED_ENCODING, content: toBase64(bytes) };
+        return JSON.stringify(records);
     } catch (error) {
+        console.warn('data-queue: could not compress a snapshot; sending it plain:', error);
         return null;
     }
-    const data = records?.[0]?.data;
-    if (typeof data !== 'string' || data.length <= COMPRESS_DATA_ABOVE_CHARS) return null;
-    const gzipped = new Blob([data]).stream().pipeThrough(new CompressionStream('gzip'));
-    const bytes = new Uint8Array(await new Response(gzipped).arrayBuffer());
-    records[0].data = { encoding: COMPRESSED_ENCODING, content: toBase64(bytes) };
-    return JSON.stringify(records);
 }
 
 /** Whether a failed response is a relay saying it takes only plain data. */
@@ -550,6 +551,10 @@ async function sendOnce(record_id, payload) {
         if (compressed && await relayWantsPlainData(response)) {
             relaySendsPlainOnly = true;
             console.warn('data-queue: the relay does not take compressed snapshots yet; sending them plain');
+            // The lease drainOnce took dates from before the first request. Renewed, it
+            // keeps every page from sending this record again for the whole life of the
+            // plain request's relay invocation, however long the refusal took to arrive.
+            await markInFlight(record_id, true);
             response = await post(payload);
         }
         if (!response.ok) {

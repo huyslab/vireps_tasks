@@ -166,6 +166,7 @@ class LambdaHandlerTest(unittest.TestCase):
             "unknown encoding": self.compressed(gzipped, encoding="br-base64"),
             "content not a string": {"encoding": "gzip-base64", "content": 42},
             "not base64": {"encoding": "gzip-base64", "content": "not base64!"},
+            "not ASCII": {"encoding": "gzip-base64", "content": "H4sI\u00e9\u00e9"},
             "not gzip": self.compressed(b'{"trials":[]}'),
             "truncated": self.compressed(gzipped[:-6]),
             "trailing bytes": self.compressed(gzipped + b"extra"),
@@ -178,7 +179,13 @@ class LambdaHandlerTest(unittest.TestCase):
                 result = lambda_function.lambda_handler(self.valid_event(data=value), None)
 
                 self.assertEqual(result["statusCode"], 400)
-                self.assertIn("error", json.loads(result["body"]))
+                self.assertIn(
+                    json.loads(result["body"])["error"],
+                    {
+                        "Record data must be a string or gzip-base64 content",
+                        "Record data could not be decompressed",
+                    },
+                )
                 post.assert_not_called()
 
     @patch("lambda_function.MAX_DATA_BYTES", 1024)

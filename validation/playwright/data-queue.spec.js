@@ -671,4 +671,66 @@ test.describe('data-queue', () => {
     expect(sent.slice(2).map((record) => [record.record_id, typeof record.data])).toEqual([[second, 'string']]);
     expect(await isQueued(page, second)).toBe(false);
   });
+
+  test('the upload lease is renewed before the plain resend, however slow the refusal was', async ({ page }) => {
+    // Without renewal the lease, taken before the compressed request, could run out while
+    // the plain resend's relay invocation is still writing, and a newer snapshot sent then
+    // could be overwritten by it.
+    const readLease = (id) => new Promise((resolve, reject) => {
+      const open = indexedDB.open('redcap_pending_queue');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const request = open.result.transaction('metadata').objectStore('metadata').get(`in_flight:${id}`);
+        request.onsuccess = () => resolve(request.result?.started_at ?? null);
+        request.onerror = () => reject(request.error);
+      };
+    });
+    const leases = [];
+    let refusedAt = null;
+    await page.route(REDCAP_ENDPOINT, async (route) => {
+      const record = JSON.parse(route.request().postData())[0];
+      leases.push(await page.evaluate(readLease, record.record_id));
+      if (typeof record.data !== 'string') {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        refusedAt = await page.evaluate(() => Date.now());
+        await route.fulfill({ status: 400, contentType: 'application/json', body: '{"error": "Record data must be a string"}' });
+      } else {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+      }
+    });
+    await page.goto('/validation/fixtures/data-queue.html');
+    await page.waitForFunction(() => window.__DATA_QUEUE_FIXTURE_READY === true);
+
+    const recordId = uniqueRecordId('lease-renewed');
+    await submitAndFlush(page, recordId, { data: largeData });
+
+    expect(leases).toHaveLength(2);
+    expect(leases[0]).toBeTruthy();
+    expect(leases[1]).toBeGreaterThanOrEqual(refusedAt);
+    expect(await isQueued(page, recordId)).toBe(false);
+  });
+
+  test('a snapshot the browser fails to compress is sent plain', async ({ page }) => {
+    await page.addInitScript(() => {
+      window.CompressionStream = class extends TransformStream {
+        constructor() {
+          super({ transform() { throw new Error('Simulated compression failure'); } });
+        }
+      };
+    });
+    const sent = [];
+    await page.route(REDCAP_ENDPOINT, async (route) => {
+      sent.push(JSON.parse(route.request().postData())[0]);
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+    });
+    await page.goto('/validation/fixtures/data-queue.html');
+    await page.waitForFunction(() => window.__DATA_QUEUE_FIXTURE_READY === true);
+
+    const recordId = uniqueRecordId('compression-fails');
+    await submitAndFlush(page, recordId, { data: largeData });
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].data).toBe(largeData);
+    expect(await isQueued(page, recordId)).toBe(false);
+  });
 });

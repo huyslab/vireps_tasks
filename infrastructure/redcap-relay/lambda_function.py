@@ -1,5 +1,4 @@
 import base64
-import binascii
 import io
 import json
 import re
@@ -85,15 +84,19 @@ def unpack_data(value):
             and isinstance(value.get("content"), str)):
         raise InvalidData("Record data must be a string or gzip-base64 content")
     try:
+        # ValueError covers binascii.Error and content that is not ASCII at all.
         compressed = base64.b64decode(value["content"], validate=True)
         decompressor = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
         raw = decompressor.decompress(compressed, MAX_DATA_BYTES)
-        if decompressor.unconsumed_tail:
-            raise InvalidData("Record data is too large once decompressed")
-        if not decompressor.eof or decompressor.unused_data:
-            raise InvalidData("Record data could not be decompressed")
+    except (ValueError, zlib.error) as error:
+        raise InvalidData("Record data could not be decompressed") from error
+    if decompressor.unconsumed_tail:
+        raise InvalidData("Record data is too large once decompressed")
+    if not decompressor.eof or decompressor.unused_data:
+        raise InvalidData("Record data could not be decompressed")
+    try:
         return raw.decode("utf-8")
-    except (binascii.Error, zlib.error, UnicodeDecodeError) as error:
+    except UnicodeDecodeError as error:
         raise InvalidData("Record data could not be decompressed") from error
 
 
