@@ -210,6 +210,19 @@
             padding: calc(12px + env(safe-area-inset-top)) 16px 12px;
             box-sizing: border-box;
         }
+        /* Staff line under the end-of-module message (core/utils/upload-status.js). */
+        .upload-status {
+            font-size: clamp(14px, 3.5vw, 16px);
+            line-height: 1.4;
+            margin-top: 24px;
+            color: #6b4e00;
+        }
+        .upload-status[data-tone="ok"] {
+            color: #1b6e2e;
+        }
+        .upload-status[data-tone="problem"] {
+            color: #b3261e;
+        }
         #demo-skip-task {
             display: none;
             position: fixed;
@@ -335,6 +348,8 @@
         import { isDebugParticipantId, normalizeParticipantCode, participantCodeValidationError } from './core/utils/participant-code.js';
         import { readCompletionReceipt } from './core/utils/completion-receipt.js';
         import { ensureSingleTab } from './core/utils/single-tab.js';
+        import { recordInteraction, recordTrial, recoverInterruptedSittings } from './core/utils/sitting-journal.js';
+        import { showUploadStatus } from './core/utils/upload-status.js';
         import {
             describeProgress,
             isOfflineCopySupported,
@@ -453,12 +468,19 @@
         // Initialize jsPsych
         window.jsPsych = initJsPsych({
             display_element: 'display_element',
+            // Every finished trial and interaction event goes to the sitting journal as it
+            // happens, so a closed page loses at most the trial in progress.
+            on_data_update: recordTrial,
+            on_interaction_data_update: recordInteraction,
             on_finish: function(data) {
                 demoSkipButton.style.display = 'none';
                 setActiveDemoElement(null);
-                jsPsych.getDisplayElement().innerHTML = moduleName
+                const display = jsPsych.getDisplayElement();
+                display.innerHTML = moduleName
                     ? '<p>Thank you. Please call the experimenter.</p>'
+                        + '<p class="upload-status" id="upload-status" role="status"></p>'
                     : '<p>Thank you for participating! You may now close this tab.</p>';
+                if (moduleName) showUploadStatus(display.querySelector('#upload-status'));
             }
         });
 
@@ -667,6 +689,9 @@
             // unapproved tablet is still allowed to do.
             const deviceStatus = await getDeviceAuthorizationStatus();
             window.__redcapDemoMode = !deviceStatus.approved;
+            // Upload what an earlier page recorded before closing mid-module. Needs the
+            // device verdict, so nothing is queued from a device confirmed unapproved.
+            recoverInterruptedSittings();
             if (!deviceStatus.approved) {
                 await acknowledge('demo-mode-overlay', 'demo-mode-continue');
             } else if (!(await isQueueAvailable())) {

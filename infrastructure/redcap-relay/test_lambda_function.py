@@ -1,3 +1,5 @@
+import base64
+import gzip
 import json
 import os
 import unittest
@@ -126,9 +128,72 @@ class LambdaHandlerTest(unittest.TestCase):
                 self.assertEqual(result["statusCode"], 400)
                 self.assertEqual(
                     json.loads(result["body"]),
-                    {"error": "Record data must be a string"},
+                    {"error": "Record data must be a string or gzip-base64 content"},
                 )
                 post.assert_not_called()
+
+    def compressed(self, raw_bytes, encoding="gzip-base64"):
+        return {"encoding": encoding, "content": base64.b64encode(raw_bytes).decode("ascii")}
+
+    @patch.dict(
+        os.environ,
+        {
+            "REDCAP_API_TOKEN": "test-token",
+            "REDCAP_URL": "https://redcap.example.test/api/",
+        },
+    )
+    @patch("lambda_function.requests.post")
+    def test_compressed_data_is_uploaded_as_the_original_string(self, post):
+        post.side_effect = [
+            FakeResponse(200, {"count": 1}),
+            FakeResponse(200, {"success": True}),
+        ]
+        original = json.dumps([{"jspsych_data": json.dumps([{"rt": n, "label": "é"} for n in range(500)])}])
+        event = self.valid_event(data=self.compressed(gzip.compress(original.encode("utf-8"))))
+
+        result = lambda_function.lambda_handler(event, None)
+
+        self.assertEqual(result["statusCode"], 200)
+        uploaded_file = post.call_args_list[1].kwargs["files"]["file"][1]
+        self.assertEqual(uploaded_file.getvalue(), original.encode("utf-8"))
+        imported_records = json.loads(post.call_args_list[0].kwargs["data"]["data"])
+        self.assertNotIn("data", imported_records[0])
+
+    @patch("lambda_function.requests.post")
+    def test_rejects_compressed_data_it_cannot_unpack_before_importing_metadata(self, post):
+        gzipped = gzip.compress(b'{"trials":[]}')
+        invalid_values = {
+            "unknown encoding": self.compressed(gzipped, encoding="br-base64"),
+            "content not a string": {"encoding": "gzip-base64", "content": 42},
+            "not base64": {"encoding": "gzip-base64", "content": "not base64!"},
+            "not gzip": self.compressed(b'{"trials":[]}'),
+            "truncated": self.compressed(gzipped[:-6]),
+            "trailing bytes": self.compressed(gzipped + b"extra"),
+            "not UTF-8": self.compressed(gzip.compress(b"\xff\xfe")),
+        }
+
+        for label, value in invalid_values.items():
+            with self.subTest(label=label):
+                post.reset_mock()
+                result = lambda_function.lambda_handler(self.valid_event(data=value), None)
+
+                self.assertEqual(result["statusCode"], 400)
+                self.assertIn("error", json.loads(result["body"]))
+                post.assert_not_called()
+
+    @patch("lambda_function.MAX_DATA_BYTES", 1024)
+    @patch("lambda_function.requests.post")
+    def test_rejects_compressed_data_that_unpacks_beyond_the_limit(self, post):
+        event = self.valid_event(data=self.compressed(gzip.compress(b"x" * 4096)))
+
+        result = lambda_function.lambda_handler(event, None)
+
+        self.assertEqual(result["statusCode"], 400)
+        self.assertEqual(
+            json.loads(result["body"]),
+            {"error": "Record data is too large once decompressed"},
+        )
+        post.assert_not_called()
 
     @patch.dict(
         os.environ,

@@ -277,7 +277,8 @@
 
     <script type="module">
         // Reopening setup must retry earlier uploads without launching a new module.
-        import { readPendingCount } from './core/utils/data-queue.js';
+        import { deviceAllowsUploads, readPendingCount } from './core/utils/data-queue.js';
+        import { recoverInterruptedSittings } from './core/utils/sitting-journal.js';
         import { normalizeParticipantCode, participantCodeValidationError } from './core/utils/participant-code.js';
         import { prepareCompletionReceipt } from './core/utils/completion-receipt.js';
         import { ensureSingleTab } from './core/utils/single-tab.js';
@@ -361,6 +362,19 @@
             }
         }
 
+        // Whether every module whose page closed before it ended has been queued for upload
+        // (sitting-journal.js). Until it has, the queue alone cannot say nothing is left.
+        let interruptedChecked = false;
+
+        async function checkInterruptedSittings() {
+            try {
+                interruptedChecked = (await recoverInterruptedSittings()).checked;
+            } catch (error) {
+                console.error('Could not check interrupted sessions:', error);
+                interruptedChecked = false;
+            }
+        }
+
         async function showUnsentData() {
             let count;
             try {
@@ -372,16 +386,34 @@
                     + 'so earlier sessions may not have reached REDCap. Tell the study team.';
                 return;
             }
+            if ((count > 0 || !interruptedChecked) && !(await deviceAllowsUploads())) {
+                unsentDataStatus.dataset.tone = 'problem';
+                unsentDataStatus.textContent = 'Held on this device: it is not approved to upload, '
+                    + 'so sessions recorded on it have not reached REDCap. Tell the study team.';
+                return;
+            }
+            if (!interruptedChecked) {
+                unsentDataStatus.dataset.tone = 'problem';
+                unsentDataStatus.textContent = 'Unknown. Sessions interrupted on this device could not be checked, '
+                    + 'so some may not have reached REDCap. Tell the study team.';
+                return;
+            }
             unsentDataStatus.dataset.tone = count > 0 ? 'problem' : 'ok';
             unsentDataStatus.textContent = count === 0
                 ? 'None. Everything collected on this device has reached REDCap.'
                 : `${count} ${count === 1 ? 'session is' : 'sessions are'} waiting to upload. Keep this page open on Wi-Fi.`;
         }
 
+        // Checks interrupted sessions again until that succeeds, then counts the queue.
+        async function refreshUnsentData() {
+            if (!interruptedChecked) await checkInterruptedSittings();
+            await showUnsentData();
+        }
+
         offlineCopyRetry.addEventListener('click', checkOfflineCopy);
         window.addEventListener('online', () => {
             if (offlineCopyFailed) checkOfflineCopy();
-            showUnsentData();
+            refreshUnsentData();
         });
         document.getElementById('startForm').addEventListener('input', () => { formTouched = true; });
         document.getElementById('startForm').addEventListener('change', () => { formTouched = true; });
@@ -389,8 +421,10 @@
         activeTab.then((allowed) => {
             if (!allowed) return;
             checkOfflineCopy();
-            showUnsentData();
-            setInterval(showUnsentData, 15000);
+            // A module whose page closed before it ended is queued for upload first, so the
+            // count below includes it.
+            refreshUnsentData();
+            setInterval(refreshUnsentData, 15000);
         });
 
         document.getElementById('startForm').addEventListener('submit', async function(e) {

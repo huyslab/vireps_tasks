@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { gunzipSync } from 'node:zlib';
 
 // Not using trackPageErrors/expectNoPageErrors (support/helpers.js) here: these tests
 // deliberately mock 500 responses from the REDCap endpoint, and the browser itself logs a
@@ -588,5 +589,86 @@ test.describe('data-queue', () => {
     await flushPromise;
 
     expect(flushAttempts).toHaveLength(5);
+  });
+
+  // The sender backs off after a failure (here 60 s, the init script's testing delay), so a
+  // returning connection would otherwise wait out the backoff. Both signals that the link
+  // may be back send at once.
+  for (const [signal, fire] of [
+    ['the browser reports it is online again', () => window.dispatchEvent(new Event('online'))],
+    ['the page becomes visible again', () => document.dispatchEvent(new Event('visibilitychange'))],
+  ]) {
+    test(`a failed upload is retried at once when ${signal}`, async ({ page }) => {
+      const endpoint = await mockRedcapEndpoint(page);
+      await page.goto('/validation/fixtures/data-queue.html');
+      await page.waitForFunction(() => window.__DATA_QUEUE_FIXTURE_READY === true);
+
+      const recordId = uniqueRecordId('reconnect');
+      await submitAndFlush(page, recordId);
+      expect(await isQueued(page, recordId), 'the failed upload stays in the outbox').toBe(true);
+
+      endpoint.setFailing(false);
+      await page.evaluate(fire);
+      await expect.poll(() => isQueued(page, recordId), { timeout: 5000 }).toBe(false);
+    });
+  }
+
+  // Large snapshots go gzip-compressed (plan, B6); the relay unpacks them before REDCap.
+  const largeData = JSON.stringify([{
+    jspsych_data: JSON.stringify(Array.from({ length: 400 }, (_, n) => ({ trial_index: n, rt: 300 + n, label: 'café' }))),
+  }]);
+
+  function unpack(data) {
+    expect(data.encoding).toBe('gzip-base64');
+    return gunzipSync(Buffer.from(data.content, 'base64')).toString('utf8');
+  }
+
+  test('a large snapshot is sent compressed and unpacks to exactly the data stored; a small one goes plain', async ({ page }) => {
+    const sent = [];
+    await page.route(REDCAP_ENDPOINT, async (route) => {
+      sent.push(JSON.parse(route.request().postData())[0]);
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+    });
+    await page.goto('/validation/fixtures/data-queue.html');
+    await page.waitForFunction(() => window.__DATA_QUEUE_FIXTURE_READY === true);
+
+    const large = uniqueRecordId('large');
+    const small = uniqueRecordId('small');
+    await submitAndFlush(page, large, { participant_id: 'ABC123', data: largeData });
+    await submitAndFlush(page, small, { data: 'checkpoint' });
+
+    expect(sent.map((record) => record.record_id)).toEqual([large, small]);
+    expect(sent[0]).toMatchObject({ record_id: large, participant_id: 'ABC123' });
+    expect(unpack(sent[0].data)).toBe(largeData);
+    expect(JSON.stringify(sent[0]).length).toBeLessThan(largeData.length / 4);
+    expect(sent[1].data).toBe('checkpoint');
+    expect(await queuedRecordIds(page)).toEqual([]);
+  });
+
+  test('a relay that takes only plain data gets the snapshot plain at once, and so does the rest of the page', async ({ page }) => {
+    const sent = [];
+    await page.route(REDCAP_ENDPOINT, async (route) => {
+      const record = JSON.parse(route.request().postData())[0];
+      sent.push(record);
+      // What the relay answered before it could unpack compressed data.
+      if (typeof record.data !== 'string') {
+        await route.fulfill({ status: 400, contentType: 'application/json', body: '{"error": "Record data must be a string"}' });
+      } else {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+      }
+    });
+    await page.goto('/validation/fixtures/data-queue.html');
+    await page.waitForFunction(() => window.__DATA_QUEUE_FIXTURE_READY === true);
+
+    const first = uniqueRecordId('plain-first');
+    await submitAndFlush(page, first, { data: largeData });
+    expect(sent.map((record) => typeof record.data)).toEqual(['object', 'string']);
+    expect(sent[1].data).toBe(largeData);
+    expect(await isQueued(page, first)).toBe(false);
+
+    const second = uniqueRecordId('plain-second');
+    await submitAndFlush(page, second, { data: largeData });
+    expect(sent.slice(2).map((record) => [record.record_id, typeof record.data])).toEqual([[second, 'string']]);
+    expect(await isQueued(page, second)).toBe(false);
   });
 });

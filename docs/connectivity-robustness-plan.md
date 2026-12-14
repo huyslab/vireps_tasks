@@ -1,7 +1,9 @@
 # Plan: robustness to spotty connections
 
-Status: proposal, nothing implemented. Written 2026-12-11 against branch
-`claude/task-progress-bar` (`ecb1c46`).
+Status: in progress. Done: A2, A3, A5 and A7 (huyslab/vireps_tasks#29, released as
+1.0.0); B1-B7 (branch `claude/phase-b-data-durability`, notes under each item; B6 takes
+effect once the relay is deployed).
+Written 2026-12-11 against branch `claude/task-progress-bar` (`ecb1c46`).
 
 ## Ground rules
 
@@ -212,24 +214,66 @@ Each finished trial is appended through jsPsych's `on_data_update`: one small wr
 per trial. A crash then costs at most the trial in progress (G5). The heartbeat updates
 `last_alive` every 2 s and at every trial end.
 
+*Done.* Stored as four IndexedDB stores rather than one entry with arrays, so a
+per-trial write never rewrites the sitting: `sittings` (who and what, written at open and
+close), `entries` (one row per trial or interaction event, keyed
+`[record_id, kind, index]`), `snapshots` (the last full snapshot) and `heartbeats`.
+`seed`, `position`, `elements`, `segments`, `skipped` and `carried` wait for phase C,
+which is what uses them.
+
 **B2. Snapshots are built from the journal.** `saveDataREDCap` sends every segment's
 trials, not only what is in jsPsych's memory. The `record_id` stays
 `participant_moduleStartTime` across resumes. REDCap therefore keeps one row per
 sitting, its data file is always complete (the relay overwrites it on every import), and
 the completion email still fires once. The outbox is unchanged and stays the only sender.
 
+*Done, for the one-segment case.* Rows cannot come from the journal alone: tasks call
+`jsPsych.data.addProperties` (warning counters and the like), which rewrites a field on
+every earlier row in memory but not in the journal. So during a sitting snapshots are
+still taken from jsPsych's memory, and the journal keeps each one after the outbox has
+sent and deleted it (G8). When a page closes before its module ends, the next VIREPS page
+(launcher or session) rebuilds the sitting and queues that under the same `record_id`,
+with a `recovery` note inside `data`. Until phase C, that ends the sitting. Phase C
+extends the same rebuild to several segments.
+
+A rebuild only ever adds to what REDCap holds:
+
+- It starts from the snapshot the outbox last accepted for the record. That is the
+  outbox's own copy while queued, or once sent, the journal's copy of that same version.
+  The outbox notes each accepted snapshot (version, and whether it was the final one) in
+  the same transaction that stores it. Trials and interaction events journalled after it
+  are added.
+- If the journal has no copy of that version (its write failed), nothing is rebuilt:
+  rows REDCap holds would be replaced with older versions of them, a final score among
+  them.
+- If the outbox cannot be read, the sitting waits for the next try, and the launcher
+  says *Unknown* until it has been checked.
+- The rebuild keeps the completion request only if the outbox accepted a final snapshot.
+- The queue is written conditionally: only if the note is still the version read.
+- On the launcher, nothing is queued or sent from a device the relay has confirmed is
+  not approved; the panel says the data is held on the device.
+
 **B3. Snapshot cadence.** Keep outbox snapshots at block and task boundaries, which
 suits the network. Also snapshot on `pagehide` and `visibilitychange → hidden`, the last
 moment Android reliably gives a page. Per-trial durability comes from the journal, not
 from more uploads.
 
+*Done.* One snapshot per hide (pagehide usually follows `visibilitychange`), none after
+the module's final save.
+
 **B4. Retention.** A journal entry is kept until the completed snapshot for its
 `record_id` is confirmed sent, then for 7 days, then purged. Abandoned sittings follow
 the same rule. Cap at 20 sittings per device.
 
+*Done,* with the 7 days counted from when the sitting ended. A sitting still in the
+outbox, or whose upload state cannot be read, is never purged. Runs after recovery, on
+every launch.
+
 **B5. React to the network coming back.** Call `flushQueue()` on the `online` event and
 on `visibilitychange → visible`, and reset the backoff. Today the sender can sit out up
 to 30 s of backoff after the link returns.
+
+*Done.*
 
 **B6. Measure snapshot size before changing anything.** A full Module 2 snapshot is
 resent whole on every save, with a 30 s request timeout. On a weak link a large body may
@@ -237,9 +281,36 @@ never get through. Measure the final Module 2 payload. If it is over roughly 300
 gzip it in the browser (`CompressionStream`, base64 in the `data` field) and decompress
 in the relay, with relay tests. Otherwise leave it.
 
+*Measured* (2026-12-12, full modules in jsPsych simulation, final snapshot as sent):
+
+| Module | Trials | Request body | Trial data gzipped |
+|---|---|---|---|
+| Questionnaires | 127 | 80 KB | 5 KB |
+| Module 1 | 443 | 382 KB | 10 KB |
+| Module 2 without grip device | 481 | 474 KB | 18 KB |
+| Module 2 | 532 | 496 KB | 20 KB |
+
+Modules 1 and 2 are over the line, and gzip shrinks the trial data about 25-fold, so
+compression is worth doing.
+
+*Done.* `sendOnce` in `core/utils/data-queue.js` sends any snapshot whose `data` is over
+16 KB as `{ encoding: 'gzip-base64', content }`. The relay unpacks it (`unpack_data` in
+`infrastructure/redcap-relay/lambda_function.py`), so REDCap's file is unchanged.
+Compression happens at sending time: the outbox, the journal and recovery keep the plain
+payload. Module 1's final upload goes from 318 KB to 12 KB (measured 2026-12-14);
+Module 2's, by the measurement above, to about 25 KB.
+
+The two can be deployed in either order. A relay from before this change answers a
+compressed snapshot with 400 `Record data must be a string`; the app then resends it
+plain at once and stays plain for the rest of the page. Compression starts once the new
+relay is deployed.
+
 **B7. Upload status on the end screen** (G10). A staff line under the participant
 message: *Saved on this device ✓ · Uploaded ✓*, or *Waiting for a connection: keep the
 app open on Wi-Fi, or reopen it later*. It polls the outbox for this `record_id`.
+
+*Done* (`core/utils/upload-status.js`). It also says when the final save failed, and when
+the upload queue cannot be read, rather than implying the data is safe.
 
 ## Phase C: interruptions and resumption
 

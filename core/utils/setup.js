@@ -4,7 +4,9 @@
  */
 
 // Import communication utility for sending messages to parent window
-import { postToParent, saveDataREDCap } from './data-handling.js';
+import { postToParent, saveDataREDCap, startSnapshotsWhenHidden } from './data-handling.js';
+import { createREDCapRecordId } from './participant-id.js';
+import { openSitting } from './sitting-journal.js';
 import { preventParticipantTermination } from './participation-validation.js';
 import { formatDateString } from './calculations.js';
 import { startScreenWakeLock } from './wake-lock.js';
@@ -245,6 +247,28 @@ const enterExperiment = {
 
         // Capture device/viewport covariates
         logDeviceInfo();
+
+        // From here every finished trial is written to this device as it ends (the sitting
+        // journal), and a snapshot is taken whenever the page is hidden. A participant code
+        // REDCap would reject has nowhere to be saved, so it is not journalled either.
+        let record_id = null;
+        try {
+            record_id = createREDCapRecordId(window.participantID, window.module_start_time);
+        } catch (error) {
+            console.warn('Sitting not journalled:', error.message);
+        }
+        if (record_id) {
+            openSitting({
+                record_id,
+                participant_id: window.participantID,
+                sitting_start_time: window.module_start_time,
+                session: window.session,
+                module: window.module,
+                clinician_email: window.clinicianEmail || undefined,
+                device_info: window.deviceInfo || null
+            }, jsPsych.data.getInteractionData().count());
+        }
+        startSnapshotsWhenHidden();
 
         // Register a requested receipt immediately, so REDCap can schedule the one-hour
         // warning even if this browser later closes or loses its connection. This uses
