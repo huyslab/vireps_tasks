@@ -1,3 +1,15 @@
+# [1.1.0](https://github.com/huyslab/vireps_tasks/compare/v1.0.0...v1.1.0) (2026-12-14)
+
+
+### Bug Fixes
+
+* address compression review ([51cdb76](https://github.com/huyslab/vireps_tasks/commit/51cdb76b611218a683aaeb36c9445008c1d6a3a9))
+
+
+### Features
+
+* never lose a completed trial (connectivity plan, phase B) ([c834155](https://github.com/huyslab/vireps_tasks/commit/c8341559728cc50dddfbc74d4a0f81363f4ef256))
+
 # 1.0.0 (2026-12-12)
 
 
