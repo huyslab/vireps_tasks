@@ -1,4 +1,4 @@
-import { saveDataREDCap, updateState, kickOut, fullscreen_prompt, pressVerb, setupTapListener, cleanupTapListener, simulateTap } from '@utils/index.js';
+import { saveDataREDCap, updateState, kickOut, fullscreen_prompt, pressVerb, setupTapListener, cleanupTapListener, simulateTap, createPreloadTrial } from '@utils/index.js';
 
 // Trial plan for the vigour test task
 const POST_VIGOUR_PAIRS =
@@ -190,5 +190,11 @@ export function createVigourTestTimeline(settings) {
     });
   });
 
-  return [postVigourInstructions, ...postVigourTrials];
+  // Nothing earlier in the module is guaranteed to have loaded these.
+  const preload = createPreloadTrial([
+    './assets/images/piggy-banks/piggy-bank.png',
+    './assets/images/piggy-banks/piggy-tail2.png'
+  ], 'vigour_test');
+
+  return [preload, postVigourInstructions, ...postVigourTrials];
 }

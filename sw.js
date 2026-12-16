@@ -12,8 +12,9 @@
  *   already in the new cache, or unchanged in the previous one, are not downloaded again,
  *   so an interrupted install resumes where it stopped.
  * - A new version waits. The launcher switches to it (core/utils/offline-copy.js), and an
- *   update is not even downloaded while a session is running on a complete copy, so a
- *   session always finishes on the version it started with.
+ *   update is not even downloaded while a session is running on a complete copy, or while
+ *   a session interrupted on this tablet can still be resumed, so a session always
+ *   finishes on the version it started with.
  * - Only files in the manifest are served from the copy. Everything else, including the
  *   REDCap relay and device-auth endpoints, goes to the network untouched.
  */
@@ -230,13 +231,79 @@ async function runFill() {
     broadcast({ type: 'fill-complete', totalFiles, totalBytes });
 }
 
+// Read here only to see whether a sitting can still be resumed, by the rule of
+// core/utils/sitting-journal.js (isResumable): the journal's sittings and heartbeats, and the
+// outbox's note of a record's newest snapshot (core/utils/data-queue.js).
+const JOURNAL_DB_NAME = 'vireps_sitting_journal';
+const OUTBOX_DB_NAME = 'redcap_pending_queue';
+const RESUME_WINDOW_MS = 12 * 60 * 60 * 1000;
+
 /**
- * Whether installing now would download an update in the middle of a session. Only when
- * the session already runs on a complete copy: an incomplete one is no use to it, and
- * the new version is then the way to a complete copy.
+ * Reads a store of a page's database: every record, or the one under `key`. Opening never
+ * creates the database, which the page creates with its stores. Resolves null if the
+ * database or store is missing or cannot be read.
+ */
+function readPageStore(dbName, storeName, key) {
+    return new Promise((resolve) => {
+        let request;
+        try {
+            request = indexedDB.open(dbName);
+        } catch {
+            resolve(null);
+            return;
+        }
+        // Upgrading from nothing: the database does not exist yet. Aborting leaves it so.
+        request.onupgradeneeded = () => request.transaction.abort();
+        request.onerror = () => resolve(null);
+        request.onsuccess = () => {
+            const db = request.result;
+            if (!db.objectStoreNames.contains(storeName)) {
+                db.close();
+                resolve(null);
+                return;
+            }
+            const store = db.transaction(storeName, 'readonly').objectStore(storeName);
+            const read = key === undefined ? store.getAll() : store.get(key);
+            read.onsuccess = () => {
+                db.close();
+                resolve(read.result ?? null);
+            };
+            read.onerror = () => {
+                db.close();
+                resolve(null);
+            };
+        };
+    });
+}
+
+/**
+ * Whether the sitting journal holds a sitting that can still be resumed (plan, phase C):
+ * open, marked resumable when it began, alive within the last 12 hours, and with its module
+ * not finished. An unreadable journal holds nothing to resume from.
+ */
+async function resumableSittingExists(now = Date.now()) {
+    const sittings = (await readPageStore(JOURNAL_DB_NAME, 'sittings')) ?? [];
+    for (const sitting of sittings) {
+        if (sitting.status !== 'open' || sitting.resumable !== true) continue;
+        const heartbeat = await readPageStore(JOURNAL_DB_NAME, 'heartbeats', sitting.record_id);
+        if (now - (heartbeat?.last_alive ?? sitting.opened_at) >= RESUME_WINDOW_MS) continue;
+        const accepted = await readPageStore(OUTBOX_DB_NAME, 'metadata', `accepted:${sitting.record_id}`);
+        if (accepted?.completed) continue;
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Whether installing now would download an update in the middle of a session: one running
+ * on a complete copy, or one interrupted on this tablet that can still be resumed, which
+ * must carry on on the version it started with. Only when there is an active copy: the
+ * first install is the way to any copy at all, and a running session's incomplete copy is
+ * no use to it.
  */
 async function updateWouldDisturbASession() {
     if (!self.registration.active) return false;
+    if (await resumableSittingExists()) return true;
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const sessionOpen = windows.some((client) => new URL(client.url).pathname.endsWith('/experiment.html'));
     if (!sessionOpen) return false;
@@ -263,17 +330,26 @@ self.addEventListener('install', (event) => {
             broadcast({ type: 'update-deferred' });
             // Failing the install discards this worker. The next time the launcher is
             // opened online, the browser finds the update again and installs it then.
-            throw new Error('Update deferred: a session is running');
+            throw new Error('Update deferred: a session is running or can be resumed');
         }
         await fill();
+        // A session may have started while the files downloaded. Left waiting, this version
+        // would take over by itself if that session's page were killed (the browser
+        // activates a waiting version once no page uses the old one), and the session
+        // would resume on it. What was downloaded stays in this version's cache, so the
+        // next install takes moments.
+        if (await updateWouldDisturbASession()) {
+            broadcast({ type: 'update-deferred' });
+            throw new Error('Update deferred: a session started during the download');
+        }
     })());
 });
 
 self.addEventListener('activate', (event) => {
     event.waitUntil((async () => {
-        // The previous version is no longer needed once this one serves pages. When the
-        // sitting journal (plan B1) exists, an interrupted sitting will need to keep the
-        // version it started on; until then a sitting cannot be resumed at all.
+        // The previous version is no longer needed once this one serves pages. No session
+        // needs it: no version installs, so none takes over, while a session is running
+        // or can be resumed (updateWouldDisturbASession).
         const names = await caches.keys();
         await Promise.all(names
             .filter((name) => name.startsWith(CACHE_PREFIX) && name !== CACHE_NAME)

@@ -1,8 +1,9 @@
 # Plan: robustness to spotty connections
 
 Status: in progress. Done: A2, A3, A5 and A7 (huyslab/vireps_tasks#29, released as
-1.0.0); B1-B7 (branch `claude/phase-b-data-durability`, notes under each item; B6 takes
-effect once the relay is deployed).
+1.0.0); B1-B7 (huyslab/vireps_tasks#30, released as 1.1.0, relay deployed 2026-12-14;
+notes under each item). Phase C: Module 1 is resumable (notes in "Module 1, as built",
+at the end of phase C); the fixes worth making now are made.
 Written 2026-12-11 against branch `claude/task-progress-bar` (`ecb1c46`).
 
 ## Ground rules
@@ -58,8 +59,8 @@ classification. Where it is not obvious, it is an open decision (see the end).
 
 | Task | Structure today | Unit | State to restore on resume | Loading and saving issues found |
 |---|---|---|---|---|
-| `reversal` | Up to 150 trials. 30 criterion-based reversal episodes (`block`), no breaks | **single** (open decision 7) | criterion count and trial total, both rebuildable from data | saves every 40 trials; resume code reads `window.last_state`, which nothing sets |
-| `go_no_go` | Practice loops, an unbounded quiz loop, then **2 blocks × 120** with no break | **block** (2); see open decision 8 | none; face assignment is seeded by participant ID | stimulus manifest `fetch`ed at build; faces and sounds preloaded at task start; the `block_N_start` checkpoint is set via a timeline-level `on_start`, which trials with their own `on_start` (the main trial) do not inherit, so it never fires for them |
+| `reversal` | Up to 150 trials. 30 criterion-based reversal episodes (`block`), no breaks | **single** (decision 7) | criterion count and trial total, both rebuildable from data | saves every 40 trials; resume code reads `window.last_state`, which nothing sets |
+| `go_no_go` | Practice loops, an unbounded quiz loop, then **2 blocks × 120** with no break | **block** (2; decision 8) | none; face assignment is seeded by participant ID | stimulus manifest `fetch`ed at build; faces and sounds preloaded at task start; the `block_N_start` checkpoint is set via a timeline-level `on_start`, which trials with their own `on_start` (the main trial) do not inherit, so it never fires for them |
 | `PILT` | Quiz loop, then 15 blocks × 10 | **block** (15) | early-stop flag (`skipThisBlock`, last 5 choices), warnings, bonus; all rebuildable | **card images are preloaded per block, mid-task**; demo-practice images not preloaded |
 | `post_PILT_test` | 15-trial Pavlovian block, then 4 × 15, back to back | **block** (5) | confidence-every-4th counter, rebuildable | saves only at instructions and test start |
 | `pavlovian_lottery` | 30 trials | single | none (reel shuffle is display-only) | **no save after the first trial**: all 30 trials live only in memory until PILT starts |
@@ -393,6 +394,118 @@ resume: {
 }
 ```
 
+### Module 1, as built
+
+Module 1 (squirrel game, people game, their ratings, instruction screens) is resumable.
+Other modules still run as before: the page offers to resume only a module whose every
+task has a resume contract (`isModuleResumable`). Where the build departs from C1-C8:
+
+- **Contract.** Each resumable task's registry entry has
+  `resume: {unit, plan, game, reminder, timed?, onLongHide?}`. `plan` decides, from the
+  element's rows, the trial in progress and the gap, whether the interrupted element
+  restarts, continues (and from where) or is skipped. Plans are pure functions
+  (`core/utils/resume-plan.js`, `tasks/*/resume.js`), unit-tested in
+  `validation/unit/resume-plan.test.js`.
+- **Trial identity (C2).** No `trial_uid` column: rows carry `module_element`, and each
+  task's plan keys its own trials (`block:trial` for the squirrel and people games,
+  `item_index` for the ratings). Trial indices carry on across segments, so every row of a
+  sitting keeps a distinct `trial_index`, which the journal is keyed on.
+  - A trial cut off by the interruption never wrote a row. As each trial starts, its data
+    is read from jsPsych's trial node, as its row will carry it, with timeline variables
+    resolved; the copy jsPsych passes to `on_trial_start` has them unresolved. The
+    heartbeat carries it.
+  - On resume, the cut-off trial is logged as a `trial_in_progress` skip with that
+    identity, so every later segment's plan counts it as done too.
+- **Rebuild (C4).** No seeding was needed: the squirrel game and the ratings have fixed
+  sequences, and the people game seeds its face shuffle on the participant. Each
+  element's structure fingerprint is stored when the sitting opens
+  (`element_fingerprints`); if the interrupted element's rebuilt fingerprint differs
+  (another app version), its rest is skipped as `changed_since_interruption`. Later
+  modules with unseeded randomness still need C4's seeding.
+- **Carried state (C5).** The earlier rows go back into jsPsych's memory ahead of the new
+  segment's, so tasks that count from their own data (the squirrel game's trial count and
+  warnings) carry on as they were. The `addProperties` values (warning counts and the
+  like) travel in the heartbeat and are reapplied to every restored row, as
+  `addProperties` would have done in memory. No Module 1 task needed `restoreState`.
+- **Practice and quizzes (decision 1).** The people game's practice and quiz never run
+  again: a resumed people game goes to its next main block behind the reminder screen.
+  Practice counts as begun once a practice or quiz trial has started, and a block once its
+  first trial has, even if that trial was cut off in an earlier segment. Interrupted on the
+  instruction pages before practice, the game starts again from its first page.
+  Interrupted on a block's reminder or prompts, before its first trial, that block runs.
+- **Screen lock (decision 4).** In Module 1 only the people game is timed.
+  - A timed task pauses the moment the page hides: the trial running then finishes, and
+    nothing more starts, so no block moves on or ends unseen. Back within 30 s, it carries
+    on.
+  - After longer, the block that was running when the page hid is resolved before the
+    task goes on. Inside block 1, the rest of the block is skipped and block 2 starts
+    behind the reminder. Inside block 2, the task ends there and its ratings are skipped.
+    During practice that has begun, practice ends and block 1 starts behind the reminder.
+  - On instruction pages, on a block's reminder or prompts before its first trial, and in
+    untimed tasks, a long hide is only logged.
+- **Resume flow (C6).**
+  - The launcher shows an interrupted session with **Resume** and **Close it**, and
+    refuses to start a different participant, session or module until it is dealt with.
+    Starting the same one goes to the experiment page, which offers to resume it.
+  - The experiment page's staff screen names the participant, module, gap and element,
+    says what Resume will do, and counts down to the 30 s while a single-block task can
+    still carry on. The plan is decided again at the tap.
+  - **Close it** takes a second tap. It queues what the sitting recorded and closes it as
+    abandoned.
+  - A sitting can be resumed for 12 hours after its last sign of life
+    (`RESUME_WINDOW_MS`). After that the next recovery sends it and closes it.
+  - A sitting whose final snapshot the outbox accepted is finished, even if the journal's
+    record of that failed to save. It is never offered for resuming, and recovery sends
+    what came after that snapshot and closes it as completed.
+  - Not built: refusing a second start of a participant, session and module whose
+    sitting was closed.
+  - Until it is resumed or closed, an interrupted sitting stays open. Recovery still
+    queues what it recorded, so its data goes to REDCap either way.
+  - **Version.** A sitting resumes on the version it started with.
+    - While one can be resumed, no update installs: `sw.js` reads the journal and defers
+      it, and the launcher says so. `sw.js` uses the journal's rule for what can be
+      resumed (open, resumable, alive within 12 hours, not finished), so a sitting the
+      launcher no longer shows never holds an update back.
+    - An update whose download finished after a session started is refused too.
+      Otherwise the browser would activate it by itself once that session's page was
+      killed.
+    - Neither page switches to a version already waiting (`keepCurrentVersion`).
+- **Outbox (B).** Resuming needs what REDCap last received. A snapshot queued as a page
+  closed (the hide-time save), then sent by the next page, used to leave the journal
+  "behind" and the sitting unresumable. Now, when a snapshot is sent, the outbox moves its
+  payload into the record's accepted note, in the same transaction that removes it from
+  the queue. The note is forgotten with its sitting. Notes written by 1.1 lack the
+  payload and fall back to the journal's copy.
+- **Logging (C7).** `resumption_log` has `segments` (start time, app and offline-copy
+  versions, gap, interrupted element, the plan's actions, a later segment's device
+  info), `skips` (element, reason, what) and `hides`. Every row of a module run has
+  `segment`. The record's top-level `device_info` stays the first segment's.
+- **Legacy (C8).** The squirrel game's `window.last_state` slicing is gone. `resumption.js`
+  stays until the card-choosing tasks (Module 2) have contracts.
+- **Tests (D4-D6).** `validation/playwright/data-resumption.spec.js` interrupts Module 1
+  in data-only simulation:
+  - the squirrel game back within 30 s continues at the next trial; after 30 s it is
+    skipped along with its ratings;
+  - the people game continues at block 2 whatever the gap, and ends if block 2 was
+    interrupted;
+  - a trial cut off before its response is never shown again, after one interruption or
+    two;
+  - the people game interrupted on its instruction pages starts again, practice included;
+  - a long hide skips the rest of the people-game block it happened in, and only that
+    block, even when it came during the block's last trial or on the next block's
+    reminder;
+  - a people game whose practice had begun goes on to block 1 after a second
+    interruption;
+  - the launcher's Resume and Close it.
+
+  `data-offline-copy.spec.js` checks that no update installs while a sitting can be
+  resumed, that one past its 12 hours holds none back, and that an update finishing its
+  download during a session is refused. `data-sitting-journal.spec.js` checks that a
+  finished module whose journal copy failed to save is closed, not offered for resuming.
+
+  Each checks that there is one record, no trial is repeated, indices are distinct and
+  `segment` is set.
+
 ## Phase D: tests
 
 Playwright, using `context.setOffline()`, `page.route()` to fail or stall assets, and
@@ -426,32 +539,31 @@ mid-block, relaunch from the icon.
 
 ## Open decisions
 
-1. **Practice, quizzes and in-task instructions.** Repeating a practice trial breaks
-   rule 1; skipping it may leave the participant unsure of the task. Recommendation:
-   re-show instruction pages (no responses), never re-run practice or quiz items; if
-   interrupted inside practice, go to the first main block with the reminder screen.
+Decided on 2026-12-15 (the six Module 1 needs, plus 6, which A2 settled):
+
+1. **Practice, quizzes and in-task instructions.** *Decided:* re-show instruction pages
+   (no responses), never re-run practice or quiz items. If interrupted inside practice
+   or a quiz, go to the first main block with the reminder screen.
+3. **Where the 30 s is measured.** *Decided:* from the last heartbeat to the staff's
+   Resume tap. Time on the resume screen counts, so it shows a countdown.
+4. **Screen lock or app switch mid-task.** *Decided:* a page hidden for more than 30 s
+   counts as an interruption for the timed tasks (go/no-go, vigour, PIT), under the same
+   rules. For every other task it is only logged.
+5. **Acceptability ratings after a skipped task.** *Decided:* skip them too. Ratings
+   are asked only about a task that ran to its end.
+6. **Offline cache scope.** *Decided by A2:* everything, so one preparation covers every
+   module and session.
+7. **Is `reversal` multi-block?** *Decided:* no. It is one continuous task under the
+   30 s rule, because the episodes are a learning sequence, not separable blocks.
+8. **Go/no-go's 120-trial blocks.** *Decided:* two blocks. Block 2 uses 12 faces never
+   shown in block 1 (24 per session, none reused), so it is a fresh start: an
+   interruption in block 1 resumes at block 2, and one in block 2 ends the task.
+
+Still open, needed only for later modules:
+
 2. **Questionnaires.** Rule 3 would skip the rest of STAXI-2 after a 31 s gap. Items
    have no learning dynamics. Recommendation: for `self_report` resume at the next
    unanswered item whatever the gap.
-3. **Where the 30 s is measured.** Recommendation: last heartbeat to the staff's Resume
-   tap. The alternative (to page load) lets a participant sit on the resume screen.
-4. **Screen lock or app switch mid-task.** The page survives but timing does not. Should
-   a hidden page for more than 30 s count as an interruption under the same rules?
-   Recommendation: yes for timed tasks (go/no-go, vigour, PIT), log only for the rest.
-5. **Acceptability ratings after a skipped task.** Ask anyway, or skip them too?
-6. **Offline cache scope.** All study modules and sessions (one preparation per
-   tablet), or only the module and session being launched (smaller, but needs a
-   connection at every launch). Recommendation: all.
-7. **Is `reversal` multi-block?** Its 30 "blocks" are reversal episodes of 3-8 correct
-   choices, with no break between them. Treating each episode as a block means an
-   interruption costs only the rest of one short episode, but the participant comes
-   back to a contingency flip they never earned. Recommendation: treat it as single
-   (30 s rule), because the episodes are a learning sequence, not separable blocks.
-8. **Go/no-go's 120-trial blocks.** With two blocks and no break, an interruption early
-   in block 1 skips 115 trials, and any interruption in block 2 ends the task.
-   Alternatives: apply the 30 s rule within a block first and fall back to "next block"
-   after it, or split each block into sub-blocks of 40 for resumption only. 40 matches
-   the existing save cadence and changes nothing the participant sees.
 9. **Calibration tasks** (`dynamometer_calibration`, `max_press_test`). These measure
    rather than teach, and calibration already repeats until it succeeds. If calibration
    is interrupted before a value is stored, rule 1 would skip it and, through the
@@ -460,15 +572,17 @@ mid-block, relaunch from the icon.
 
 ## Fixes worth making now, regardless of the plan
 
-These surfaced during the survey. Each is small and stands on its own:
+These surfaced during the survey. Each is small and stands on its own. All four are
+done (with phase C's Module 1):
 
 - `pavlovian_lottery` and `acceptability_judgment` save nothing while they run. Add a
-  snapshot at task end, as the break screen already does.
+  snapshot at task end, as the break screen already does. *Done:* each saves at its
+  end screen or last item.
 - The `go_no_go_block_N_start` checkpoint is on a timeline-level `on_start` that the
   main trial overrides with its own, so it does not fire for it. Move it to
-  `on_timeline_start`.
+  `on_timeline_start`. *Done.*
 - `createPreloadTrial` posts `load_successful` in `on_start`, before anything has
-  loaded.
+  loaded. *Done:* it posts in `on_finish`.
 - `PIT` and `vigour_test` show images that nothing preloads, and PILT's per-block card
   preloads fetch mid-task. All are covered by A1-A3, but `vigour_test`'s two images can
-  go into a preload today.
+  go into a preload today. *Done:* `vigour_test` preloads them.

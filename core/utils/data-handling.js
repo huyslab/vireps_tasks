@@ -3,6 +3,7 @@ import { submitRecord } from "./data-queue.js"
 import { createREDCapRecordId } from "./participant-id.js"
 import { buildRedcapPayload } from "./redcap-record.js"
 import { recordSnapshot } from "./sitting-journal.js"
+import { resumptionLog } from "./module-run.js"
 import { stopScreenWakeLock } from "./wake-lock.js"
 
 let finalSaveGeneration = 0;
@@ -115,6 +116,9 @@ async function saveDataREDCap() {
         jspsych_data,
         device_info: window.deviceInfo || null
     };
+    // How the module run went, for analysis (module-run.js): only module runs have one.
+    const log = resumptionLog();
+    if (log.segments.length > 0) content.resumption_log = JSON.parse(JSON.stringify(log));
 
     const record_id = createREDCapRecordId(window.participantID, window.module_start_time);
 

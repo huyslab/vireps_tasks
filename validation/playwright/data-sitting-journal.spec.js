@@ -41,14 +41,22 @@ async function openHarness(context, page, { url = '/experiment.html?participant_
 /**
  * Runs a sitting in the harness page. `plan` lists steps: 'trial', 'mark' (adds a property
  * to every row, as tasks' addProperties counters do), 'checkpoint' (saveDataREDCap) and
- * 'end' (endExperiment). Resolves after the timeline, and the final save if any.
+ * 'end' (endExperiment). Resolves after the timeline, and the final save if any. With
+ * `resumable`, the sitting is opened as a module run that can be resumed (plan, phase C).
  * @returns {Promise<string>} The sitting's record_id.
  */
-async function runSitting(page, plan, participant = 'debug_journal') {
-    return page.evaluate(async ({ plan, participant, start }) => {
+async function runSitting(page, plan, participant = 'debug_journal', { resumable = false } = {}) {
+    return page.evaluate(async ({ plan, participant, start, resumable }) => {
         window.participantID = participant;
         window.session = 'wk0';
         window.module = 'module_1';
+        if (resumable) {
+            window.__moduleRunInfo = {
+                resumable: true,
+                fingerprints: {},
+                launchQuery: `participant_id=${participant}&session_number=1&module=module_1`
+            };
+        }
         jsPsych.getStartTime = () => new Date(start);
         const { enterExperiment } = await import('/core/utils/setup.js');
         const { saveDataREDCap, endExperiment, finalSave } = await import('/core/utils/data-handling.js');
@@ -62,7 +70,7 @@ async function runSitting(page, plan, participant = 'debug_journal') {
         await finalSave();
         const { createREDCapRecordId } = await import('/core/utils/participant-id.js');
         return createREDCapRecordId(window.participantID, window.module_start_time);
-    }, { plan, participant, start: START });
+    }, { plan, participant, start: START, resumable });
 }
 
 function readJournal(page, recordId) {
@@ -262,7 +270,7 @@ function failLauncherReads(context, { flag, store, method }) {
 }
 
 test.describe('recovery never replaces what REDCap holds', () => {
-    test('a final snapshot already sent is not replaced when its journal copy failed to save', async ({ context, page }) => {
+    test('a final snapshot already sent is the base when its journal copy failed to save', async ({ context, page }) => {
         const relay = await openHarness(context, page);
         relay.failing = false;
         await failJournalSnapshotWrites(page);
@@ -272,6 +280,74 @@ test.describe('recovery never replaces what REDCap holds', () => {
         await expect.poll(() => relay.received.length).toBe(1);
         await expect.poll(async () => (await queuedRecords(page)).length).toBe(0);
         expect((await readJournal(page, recordId)).sitting.status).toBe('open');
+
+        // The outbox kept what it sent, so recovery rebuilds from exactly that, and adds
+        // the one row recorded after it (the end call's own).
+        await page.goto('/index.html');
+        await expect.poll(async () => (await readJournal(page, recordId)).sitting?.status).toBe('completed');
+        await expect.poll(() => relay.received.length).toBe(2);
+        // The launcher recounts every 15 s, and at once when the browser is back online.
+        await page.evaluate(() => window.dispatchEvent(new Event('online')));
+        await expect(page.locator('#unsentDataStatus')).toContainText('None');
+        const [sent, recovered] = relay.received.map(trialsOf);
+        expect(recovered.rows.slice(0, sent.rows.length)).toEqual(sent.rows);
+        expect(recovered.rows.map((row) => row.trial_index)).toEqual([0, 1, 2, 3]);
+        expect(recovered.rows.every((row) => row.marked === true)).toBe(true);
+        expect(recovered.recovery).toMatchObject({ trials_after_last_snapshot: 1 });
+        expect(relay.received[1].module_completed).toBe(true);
+    });
+
+    test('a finished module whose journal copy failed to save is closed, never offered for resuming', async ({ context, page }) => {
+        const relay = await openHarness(context, page);
+        relay.failing = false;
+        await failJournalSnapshotWrites(page);
+        const recordId = await runSitting(page, ['trial', 'end'], 'debug_journal', { resumable: true });
+        await expect.poll(() => relay.received.length).toBe(1);
+        expect(relay.received[0].module_completed).toBe(true);
+        expect((await readJournal(page, recordId)).sitting).toMatchObject({ status: 'open', resumable: true });
+
+        // Before anything recovers it, nothing offers to resume it: the outbox holds its
+        // final snapshot.
+        const other = await context.newPage();
+        await other.goto('/experiment.html?participant_id=invalid');
+        expect(await other.evaluate(async () => (await import('/core/utils/sitting-journal.js')).listResumableSittings()))
+            .toEqual([]);
+        await other.close();
+
+        // Recovery sends the row recorded after that snapshot, then closes it as completed.
+        await page.goto('/index.html');
+        await expect.poll(async () => (await readJournal(page, recordId)).sitting?.status).toBe('completed');
+        await expect.poll(() => relay.received.length).toBe(2);
+        expect(relay.received[1].module_completed).toBe(true);
+        await expect(page.locator('#interruptedSession')).toBeHidden();
+    });
+
+    test('a sent snapshot whose payload the outbox did not keep (1.1.0) is not replaced', async ({ context, page }) => {
+        const relay = await openHarness(context, page);
+        relay.failing = false;
+        await failJournalSnapshotWrites(page);
+        const recordId = await runSitting(page, ['trial', 'mark', 'end']);
+        await expect.poll(() => relay.received.length).toBe(1);
+        await expect.poll(async () => (await queuedRecords(page)).length).toBe(0);
+        // As 1.1.0 left it: a note of the accepted version, without the payload.
+        await page.evaluate(async (id) => {
+            const db = await new Promise((resolve, reject) => {
+                const request = indexedDB.open('redcap_pending_queue');
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error);
+            });
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction('metadata', 'readwrite');
+                const store = tx.objectStore('metadata');
+                store.get(`accepted:${id}`).onsuccess = (event) => {
+                    const { sent_payload, ...note } = event.target.result;
+                    store.put(note);
+                };
+                tx.oncomplete = resolve;
+                tx.onerror = () => reject(tx.error);
+            });
+            db.close();
+        }, recordId);
 
         await page.goto('/index.html');
         await expect.poll(async () => (await readJournal(page, recordId)).sitting?.status).toBe('completed');

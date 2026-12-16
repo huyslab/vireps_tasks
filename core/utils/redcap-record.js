@@ -21,6 +21,8 @@
  * @param {string} content.interaction_data - JSON array of jsPsych interaction events.
  * @param {Object|null} content.device_info
  * @param {Object} [content.recovery] - Set only on a snapshot rebuilt by the journal.
+ * @param {Object} [content.resumption_log] - Segments, skips and long hides of a module run
+ *   (module-run.js): how an interrupted sitting carried on.
  * @param {boolean} [moduleCompleted] - Requests the completion email; see endExperiment().
  * @returns {string} The request body for the relay.
  */
@@ -29,7 +31,8 @@ function buildRedcapPayload(sitting, content, moduleCompleted = false) {
         interaction_data: content.interaction_data,
         jspsych_data: content.jspsych_data,
         device_info: content.device_info || null,
-        ...(content.recovery ? { recovery: content.recovery } : {})
+        ...(content.recovery ? { recovery: content.recovery } : {}),
+        ...(content.resumption_log ? { resumption_log: content.resumption_log } : {})
     };
     return JSON.stringify([{
         record_id: sitting.record_id,

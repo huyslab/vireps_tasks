@@ -1,3 +1,5 @@
+import { updateState } from '@utils/index.js';
+
 /**
  * Acceptability Questionnaire
  *
@@ -77,15 +79,22 @@ export function createAcceptabilityTimeline(settings) {
         allow_back: false
     };
 
+    // Carried on after an interruption (./resume.js): the introduction and the items before
+    // resume_from.next_item are skipped. Each screen is its own timeline because jsPsych 8
+    // honours conditional_function only on timelines; skipped screens stay in the timeline,
+    // so the rebuilt structure matches the original (core/utils/resume-plan.js).
+    const resumeFrom = settings.resume_from ?? null;
+    const unless = (skip, trial) => ({ timeline: [trial], conditional_function: () => !skip() });
+
     return [
-        {
+        unless(() => Boolean(resumeFrom), {
             ...shared,
             question_type: 'message',
             prompt: `<p>A few short questions about the ${game}.</p>`,
             button_label: 'Continue',
             data: { trialphase: 'pre_debrief_instructions' }
-        },
-        ...questions.map((question, index) => ({
+        }),
+        ...questions.map((question, index) => unless(() => Boolean(resumeFrom) && index < resumeFrom.next_item, {
             ...shared,
             question_type: 'likert',
             prompt: question.prompt,
@@ -94,7 +103,12 @@ export function createAcceptabilityTimeline(settings) {
             n_items: questions.length,
             progress_label: `${game} - ${index + 1} / ${questions.length}`,
             options: question.options,
-            data: { trialphase: `acceptability_${settings.task_name}` }
+            // item_index in data too, so an item cut off by an interruption is identified.
+            data: { trialphase: `acceptability_${settings.task_name}`, item_index: index },
+            // The ratings are otherwise only saved by the next task's first checkpoint.
+            ...(index === questions.length - 1
+                ? { on_finish: () => updateState(`acceptability_${settings.task_name}_end`) }
+                : {})
         }))
     ];
 }

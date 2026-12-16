@@ -1,0 +1,321 @@
+import { OUTCOME, RESUME_GAP_MS } from './resume-plan.js';
+import { recordProgress } from './sitting-journal.js';
+
+/**
+ * The state of the module this page is running, kept for resumption
+ * (docs/connectivity-robustness-plan.md, phase C):
+ *
+ *   - how each module element ended (OUTCOME), which ratings depend on;
+ *   - the element and block running now, and the last trial to start, so a page that
+ *     stops can be resumed at the right place;
+ *   - the resumption log uploaded with the data (C7): segments, skips and long hides.
+ *
+ * Everything that resumption needs is written to the sitting journal as it changes
+ * (recordProgress), alongside the heartbeat.
+ */
+
+const state = {
+    segment: 1,
+    outcomes: {},
+    element: null,
+    unit: null,
+    trial: null,
+    cutShort: new Set(),
+    reminderFor: null,
+    log: { segments: [], skips: [], hides: [] },
+    elements: [],
+    contracts: []
+};
+
+/** What the journal keeps about the run (resume-plan.js reads it back as `progress`). */
+function moduleRunProgress() {
+    return {
+        segment: state.segment,
+        outcomes: { ...state.outcomes },
+        element: state.element,
+        unit: state.unit,
+        trial: state.trial,
+        log: JSON.parse(JSON.stringify(state.log))
+    };
+}
+
+function persist() {
+    recordProgress(moduleRunProgress());
+}
+
+/**
+ * Starts the run: a fresh module, or a resumed one carrying what earlier segments did.
+ * @param {Object} run
+ * @param {Array<Object>} run.elements - The module's elements.
+ * @param {Array<Object|null>} run.contracts - Each element's task resume contract.
+ * @param {number} [run.segment] - 1 for a fresh sitting.
+ * @param {Object} [run.outcomes] - Outcomes recorded by earlier segments.
+ * @param {Object} [run.log] - The resumption log so far.
+ */
+function startModuleRun({ elements, contracts, segment = 1, outcomes = {}, log = null }) {
+    state.elements = elements;
+    state.contracts = contracts;
+    state.segment = segment;
+    state.outcomes = { ...outcomes };
+    state.element = null;
+    state.unit = null;
+    state.trial = null;
+    state.cutShort = new Set();
+    state.reminderFor = null;
+    state.log = log
+        ? { segments: [...(log.segments ?? [])], skips: [...(log.skips ?? [])], hides: [...(log.hides ?? [])] }
+        : { segments: [], skips: [], hides: [] };
+}
+
+function moduleRunSegment() {
+    return state.segment;
+}
+
+function elementStarted(index) {
+    state.element = index;
+    state.unit = null;
+    persist();
+}
+
+function elementFinished(index) {
+    state.outcomes[index] = state.cutShort.has(index) ? OUTCOME.CUT_SHORT : OUTCOME.COMPLETED;
+    if (state.element === index) {
+        state.element = null;
+        state.unit = null;
+    }
+    persist();
+}
+
+/** An element not run at all: a later one's plan skipped it, or what it rates did not end. */
+function elementSkipped(index, reason) {
+    if (state.outcomes[index]) return;
+    state.outcomes[index] = OUTCOME.SKIPPED;
+    logSkip({ module_element: index, task: state.elements[index]?.name ?? null, what: 'element', reason });
+    persist();
+}
+
+/**
+ * Applies a resume plan (resume-plan.js) to the run: the interrupted element, if skipped,
+ * ended CUT_SHORT; if carried on, it opens with the reminder screen, and the trial the
+ * interruption cut off is logged, so later plans never show it either.
+ * @param {{interrupted: number|null, elements: Array<Object>}} plan
+ */
+function applyResumePlan(plan) {
+    plan.elements.forEach((decision, index) => {
+        if (decision.action === 'skip' && !state.outcomes[index]) {
+            state.outcomes[index] = OUTCOME.CUT_SHORT;
+            logSkip({
+                module_element: index,
+                task: state.elements[index]?.name ?? null,
+                what: 'rest_of_element',
+                reason: decision.reason
+            });
+        }
+        if (decision.action === 'continue') {
+            state.reminderFor = index;
+            if (decision.cutOff) {
+                logSkip({
+                    module_element: index,
+                    task: state.elements[index]?.name ?? null,
+                    what: 'trial_in_progress',
+                    reason: 'cut_off_by_interruption',
+                    trial: decision.cutOff
+                });
+            }
+        }
+    });
+    persist();
+}
+
+/** Part of the running element is skipped (the rest of a block, say); it still runs on. */
+function noteSkipped(index, details) {
+    logSkip({ module_element: index, task: state.elements[index]?.name ?? null, ...details });
+    persist();
+}
+
+/** The rest of the running element is skipped; it still ends, but as CUT_SHORT. */
+function elementCutShort(index, details) {
+    state.cutShort.add(index);
+    logSkip({ module_element: index, task: state.elements[index]?.name ?? null, ...details });
+    persist();
+}
+
+function outcomeOf(index) {
+    return state.outcomes[index] ?? null;
+}
+
+/** A block (or a task's practice) started; a resumed task carries on after it. */
+function unitStarted(unit) {
+    state.unit = unit;
+    persist();
+}
+
+function unitFinished() {
+    state.unit = null;
+    persist();
+}
+
+/**
+ * The starting trial's data as its row will carry it: its own data fields and its
+ * timelines', with timeline variables resolved. jsPsych hands on_trial_start a deep copy
+ * of the trial, in which timeline variables are plain objects, so they are read from the
+ * trial node instead. Parent timelines' fields win, as in jsPsych's own merge. Functions
+ * are left unevaluated and nothing is cached, so the row itself is unaffected.
+ * @param {Object} trialObject - What on_trial_start received.
+ * @returns {Object} The fields that are strings, numbers, booleans or null.
+ */
+function startingTrialData(trialObject) {
+    const node = window.jsPsych?.timeline?.getLatestNode?.();
+    if (!node || node.trialObject !== trialObject) return {};
+    const read = { evaluateFunctions: false, cacheResult: false };
+    const data = {};
+    for (let current = node; current; current = current.parent) {
+        const own = current.getParameterValue?.('data', { ...read, recursive: false });
+        if (!own || typeof own !== 'object') continue;
+        for (const key of Object.keys(own)) {
+            const value = current.getParameterValue(['data', key], read);
+            if (value === null || ['string', 'number', 'boolean'].includes(typeof value)) data[key] = value;
+        }
+    }
+    return data;
+}
+
+/**
+ * Notes the trial starting now (jsPsych's on_trial_start), so one cut off by the page
+ * closing is never shown again. Its data fields identify it (block, trial, trialphase).
+ * @param {Object} trialObject
+ * @param {number} trialIndex - jsPsych's index of the trial starting.
+ */
+function trialStarted(trialObject, trialIndex) {
+    state.trial = { ...startingTrialData(trialObject), index: trialIndex, module_element: state.element };
+    persist();
+}
+
+function logSkip(entry) {
+    state.log.skips.push({ segment: state.segment, at: new Date().toISOString(), ...entry });
+}
+
+/** Records the start of a segment in the resumption log. */
+function logSegment(entry) {
+    state.log.segments.push({ segment: state.segment, ...entry });
+    persist();
+}
+
+function resumptionLog() {
+    return state.log;
+}
+
+/** The next resumable unit of `index` opens with a reminder screen. */
+function requestReminder(index) {
+    state.reminderFor = index;
+}
+
+/** Whether a reminder is due before the unit starting now in element `index`; consumes it. */
+function takeReminder(index) {
+    if (state.reminderFor !== index) return false;
+    state.reminderFor = null;
+    return true;
+}
+
+/**
+ * The participant's screen before a task carried on after an interruption: shown when a
+ * reminder is due for element `index` (requestReminder, applyResumePlan).
+ * @param {number} index
+ * @param {{game: string|Function, reminder?: Function}} contract - The task's resume contract.
+ * @param {Object} config - The element's configuration.
+ */
+function reminderTrial(index, contract, config) {
+    const game = typeof contract.game === 'function' ? contract.game(config) : contract.game;
+    return {
+        timeline: [{
+            type: jsPsychHtmlButtonResponse,
+            css_classes: ['instructions'],
+            stimulus: () => {
+                const line = contract.reminder?.(config);
+                return `<p><strong>Welcome back!</strong></p>
+                    <p>Let's carry on with the ${game}.</p>
+                    ${line ? `<p>${line}</p>` : ''}`;
+            },
+            choices: ['Continue'],
+            data: { trialphase: 'resume_reminder' },
+            simulation_options: { data: { response: 0 } }
+        }],
+        conditional_function: () => takeReminder(index)
+    };
+}
+
+// jsPsych's TimelineNodeStatus.PAUSED (not exported by its build).
+const TIMELINE_PAUSED = 2;
+let hide = null;
+let watchingHides = false;
+
+/**
+ * Watches for the page being hidden mid-task (a screen lock or an app switch). The page
+ * keeps running, but nobody is looking, and timed tasks' timing does not hold.
+ *
+ * A timed task (its contract says `timed`) is paused the moment the page hides: the trial
+ * running then finishes, and no further trial starts, so no block moves on or ends while
+ * the page is hidden. Back within 30 s, the task carries on. After longer, it counts as an
+ * interruption (decision 4) of the block that was running when the page hid: the task's
+ * contract decides what is skipped (onLongHide) before the task goes on, and the
+ * participant sees the reminder screen. In untimed tasks a hide over 30 s is only logged.
+ * A timeline something else paused (demo navigation, tests) is left to whoever paused it.
+ */
+function watchLongHides() {
+    if (watchingHides) return;
+    watchingHides = true;
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') {
+            if (hide) return;
+            const index = state.element;
+            const timed = index !== null && Boolean(state.contracts[index]?.timed);
+            const paused = timed && window.jsPsych?.timeline?.status !== TIMELINE_PAUSED;
+            if (paused) window.jsPsych.pauseExperiment();
+            hide = { since: Date.now(), index, unit: state.unit, trial: state.trial, paused };
+            return;
+        }
+        if (!hide) return;
+        const { since, index, unit, trial, paused } = hide;
+        hide = null;
+        const hiddenMs = Date.now() - since;
+        if (hiddenMs > RESUME_GAP_MS && index !== null) {
+            const contract = state.contracts[index];
+            const action = contract?.timed && typeof contract.onLongHide === 'function'
+                ? contract.onLongHide({ unit, index, trial })
+                : 'logged';
+            state.log.hides.push({
+                segment: state.segment,
+                module_element: index,
+                task: state.elements[index]?.name ?? null,
+                hidden_ms: hiddenMs,
+                unit,
+                trial_index: trial?.index ?? null,
+                action
+            });
+            persist();
+        }
+        if (paused) window.jsPsych.resumeExperiment();
+    });
+}
+
+export {
+    moduleRunProgress,
+    applyResumePlan,
+    noteSkipped,
+    reminderTrial,
+    startModuleRun,
+    moduleRunSegment,
+    elementStarted,
+    elementFinished,
+    elementSkipped,
+    elementCutShort,
+    outcomeOf,
+    unitStarted,
+    unitFinished,
+    trialStarted,
+    logSegment,
+    resumptionLog,
+    requestReminder,
+    takeReminder,
+    watchLongHides
+};
