@@ -12,8 +12,9 @@
  *   already in the new cache, or unchanged in the previous one, are not downloaded again,
  *   so an interrupted install resumes where it stopped.
  * - A new version waits. The launcher switches to it (core/utils/offline-copy.js), and an
- *   update is not even downloaded while a session is running on a complete copy, so a
- *   session always finishes on the version it started with.
+ *   update is not even downloaded while a session is running on a complete copy, or while
+ *   a session interrupted on this tablet can still be resumed, so a session always
+ *   finishes on the version it started with.
  * - Only files in the manifest are served from the copy. Everything else, including the
  *   REDCap relay and device-auth endpoints, goes to the network untouched.
  */
@@ -230,13 +231,58 @@ async function runFill() {
     broadcast({ type: 'fill-complete', totalFiles, totalBytes });
 }
 
+// The sitting journal (core/utils/sitting-journal.js): its database and the store of
+// sittings, read here only to see whether one can still be resumed.
+const JOURNAL_DB_NAME = 'vireps_sitting_journal';
+const JOURNAL_SITTINGS = 'sittings';
+
 /**
- * Whether installing now would download an update in the middle of a session. Only when
- * the session already runs on a complete copy: an incomplete one is no use to it, and
- * the new version is then the way to a complete copy.
+ * Whether the sitting journal holds a sitting that can still be resumed (plan, phase C):
+ * open, and marked resumable when it began. Opening the journal never creates it, since the
+ * page creates it with its stores. An unreadable journal holds nothing to resume from.
+ */
+function resumableSittingExists() {
+    return new Promise((resolve) => {
+        let request;
+        try {
+            request = indexedDB.open(JOURNAL_DB_NAME);
+        } catch {
+            resolve(false);
+            return;
+        }
+        // Upgrading from nothing: the journal does not exist yet. Aborting leaves it so.
+        request.onupgradeneeded = () => request.transaction.abort();
+        request.onerror = () => resolve(false);
+        request.onsuccess = () => {
+            const db = request.result;
+            if (!db.objectStoreNames.contains(JOURNAL_SITTINGS)) {
+                db.close();
+                resolve(false);
+                return;
+            }
+            const read = db.transaction(JOURNAL_SITTINGS, 'readonly').objectStore(JOURNAL_SITTINGS).getAll();
+            read.onsuccess = () => {
+                db.close();
+                resolve(read.result.some((sitting) => sitting.status === 'open' && sitting.resumable === true));
+            };
+            read.onerror = () => {
+                db.close();
+                resolve(false);
+            };
+        };
+    });
+}
+
+/**
+ * Whether installing now would download an update in the middle of a session: one running
+ * on a complete copy, or one interrupted on this tablet that can still be resumed, which
+ * must carry on on the version it started with. Only when there is an active copy: the
+ * first install is the way to any copy at all, and a running session's incomplete copy is
+ * no use to it.
  */
 async function updateWouldDisturbASession() {
     if (!self.registration.active) return false;
+    if (await resumableSittingExists()) return true;
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const sessionOpen = windows.some((client) => new URL(client.url).pathname.endsWith('/experiment.html'));
     if (!sessionOpen) return false;
@@ -263,17 +309,26 @@ self.addEventListener('install', (event) => {
             broadcast({ type: 'update-deferred' });
             // Failing the install discards this worker. The next time the launcher is
             // opened online, the browser finds the update again and installs it then.
-            throw new Error('Update deferred: a session is running');
+            throw new Error('Update deferred: a session is running or can be resumed');
         }
         await fill();
+        // A session may have started while the files downloaded. Left waiting, this version
+        // would take over by itself if that session's page were killed (the browser
+        // activates a waiting version once no page uses the old one), and the session
+        // would resume on it. What was downloaded stays in this version's cache, so the
+        // next install takes moments.
+        if (await updateWouldDisturbASession()) {
+            broadcast({ type: 'update-deferred' });
+            throw new Error('Update deferred: a session started during the download');
+        }
     })());
 });
 
 self.addEventListener('activate', (event) => {
     event.waitUntil((async () => {
-        // The previous version is no longer needed once this one serves pages. When the
-        // sitting journal (plan B1) exists, an interrupted sitting will need to keep the
-        // version it started on; until then a sitting cannot be resumed at all.
+        // The previous version is no longer needed once this one serves pages. No session
+        // needs it: no version installs, so none takes over, while a session is running
+        // or can be resumed (updateWouldDisturbASession).
         const names = await caches.keys();
         await Promise.all(names
             .filter((name) => name.startsWith(CACHE_PREFIX) && name !== CACHE_NAME)

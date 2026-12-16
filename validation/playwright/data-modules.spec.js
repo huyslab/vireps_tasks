@@ -231,22 +231,27 @@ test('all complete module timelines build with repeat-session sequences', async 
       stimulus_session: 1,
       session_number: 1,
     });
+    const { ModuleRegistry } = await import('/api/module-registry.js');
+    // One wrapper per module element (api/utils.js buildModuleRun), none of them empty.
+    const shape = (name, timeline) => ({
+      wrappers: timeline.length,
+      elements: ModuleRegistry[name].elements.length,
+      empty: timeline.filter((wrapper) => !(wrapper.timeline?.length > 0)).length,
+    });
     return {
-      module1: module1.length,
-      module2: module2.length,
-      module2WithoutDynamometer: module2WithoutDynamometer.length,
-      questionnaires: questionnaires.length,
-      dynamometer: dynamometer.length,
-      dynamometerPit: dynamometerPit.length,
+      module_1: shape('module_1', module1),
+      module_2: shape('module_2', module2),
+      module_2_without_dynamometer: shape('module_2_without_dynamometer', module2WithoutDynamometer),
+      questionnaires: shape('questionnaires', questionnaires),
+      dynamometer: shape('dynamometer', dynamometer),
+      dynamometer_pit: shape('dynamometer_pit', dynamometerPit),
     };
   });
 
-  expect(lengths.module1).toBeGreaterThan(10);
-  expect(lengths.module2).toBeGreaterThan(lengths.module1);
-  expect(lengths.module2WithoutDynamometer).toBeGreaterThan(lengths.module1);
-  expect(lengths.questionnaires).toBeGreaterThan(2);
-  expect(lengths.dynamometer).toBeGreaterThan(2);
-  expect(lengths.dynamometerPit).toBeGreaterThan(2);
+  for (const [name, shape] of Object.entries(lengths)) {
+    expect(shape.wrappers, name).toBe(shape.elements);
+    expect(shape.empty, name).toBe(0);
+  }
 });
 
 test('demo module timelines preserve one skippable boundary per module element', async ({ page }) => {

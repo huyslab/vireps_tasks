@@ -16,8 +16,28 @@ import {
   showTaskProgress,
   updateTaskProgress,
   completeTaskProgress,
+  isTouchDevice,
 } from '@utils/index.js';
+import {
+  elementCutShort,
+  noteSkipped,
+  reminderTrial,
+  requestReminder,
+  unitFinished,
+  unitStarted,
+} from '@utils/module-run.js';
 import { prepareGoNoGoInstructions } from './instructions.js';
+import { GO_NO_GO_BLOCK_COUNT, GO_NO_GO_PREPARATION } from './resume.js';
+
+// The part of the game running now (its practice, or a block), so a long hide can skip
+// the rest of it (goNoGoLongHide). Only one is active at a time.
+const GO_NO_GO_UNIT = 'go-no-go-resumable-unit';
+
+/** What the reminder screen says when the game carries on after an interruption. */
+export const GO_NO_GO_RESUME = {
+  game: 'people game',
+  reminder: () => `For each person, choose: tap or not. To tap, ${isTouchDevice() ? 'touch the picture' : 'press the space bar'}. Not to tap, just wait.`,
+};
 
 const FACES_PATH = './assets/images/go-no-go/faces/';
 const MANIFEST_PATH = './tasks/go-no-go/sequences/stimuli-manifest.json';
@@ -97,6 +117,15 @@ export async function createGoNoGoTimeline(settings) {
     console.error('go/no-go: sequence not loaded (GNG_json undefined)');
     return [];
   }
+  // Resumption treats each block as a fresh start of this many (tasks/go-no-go/resume.js).
+  if (structure.length !== GO_NO_GO_BLOCK_COUNT) {
+    throw new Error(`The people game's sequence has ${structure.length} blocks, not ${GO_NO_GO_BLOCK_COUNT}.`);
+  }
+  // Carried on after an interruption: practice and the quiz are never re-run, and blocks
+  // before resume_from.block are skipped. Skipped parts stay in the timeline, so the rebuilt
+  // structure matches the original (core/utils/resume-plan.js).
+  const resumeFrom = settings.resume_from ?? null;
+  const elementIndex = settings.module_element;
 
   // The manifest is fetched rather than script-loaded: it is plain data, and
   // keeping it as JSON means the selection script can rewrite it without
@@ -149,7 +178,16 @@ export async function createGoNoGoTimeline(settings) {
   ];
 
   if (settings.include_instructions !== false && practiceFiles.length > 0) {
-    timeline.push(...prepareGoNoGoInstructions(settings, practiceFiles));
+    timeline.push({
+      name: GO_NO_GO_UNIT,
+      timeline: prepareGoNoGoInstructions(settings, practiceFiles),
+      conditional_function: () => !resumeFrom,
+      // The pages, practice and quiz. Practice counts as begun only once a practice or quiz
+      // trial has started (./resume.js): an interruption on the pages before it starts
+      // the game again from its first page.
+      on_timeline_start: () => unitStarted({ kind: 'preparation' }),
+      on_timeline_finish: unitFinished,
+    });
   }
 
   // Main-task trials only: practice runs before the progress line appears.
@@ -183,7 +221,10 @@ export async function createGoNoGoTimeline(settings) {
     });
 
     blocks.push({
+      name: GO_NO_GO_UNIT,
       timeline: [
+        // After a long hide skipped the rest of the previous block or of practice.
+        reminderTrial(elementIndex, GO_NO_GO_RESUME, {}),
         kickOut(settings),
         fullscreen_prompt,
         {
@@ -233,13 +274,52 @@ export async function createGoNoGoTimeline(settings) {
         },
       ],
       timeline_variables: timelineVariables,
-      on_start: () => updateState(`go_no_go_block_${blockNumber}_start`),
+      conditional_function: () => !resumeFrom || blockNumber >= resumeFrom.block,
+      // A timeline-level on_start is only a default for trials without their own, so it
+      // never fired for the main trial. on_timeline_start runs once, as the block begins.
+      on_timeline_start: () => {
+        unitStarted({ kind: 'block', block: blockNumber });
+        updateState(`go_no_go_block_${blockNumber}_start`);
+      },
+      on_timeline_finish: unitFinished,
     });
   });
 
   timeline.push({ timeline: blocks, on_timeline_finish: completeTaskProgress });
 
   return timeline;
+}
+
+/**
+ * The page was hidden for over 30 s mid-game (decision 4): the game is timed, so this
+ * counts as an interruption. The rest of the block is skipped and the next block opens
+ * with the reminder; in the last block, the rest of the game is skipped. In practice or the
+ * quiz the game goes on to block 1. On the instruction pages it is only logged.
+ * @returns {string} What was done, for the resumption log.
+ */
+export function goNoGoLongHide({ unit, index, trial }) {
+  if (unit?.kind === 'block') {
+    const last = unit.block >= GO_NO_GO_BLOCK_COUNT;
+    if (last) {
+      elementCutShort(index, { what: 'rest_of_element', block: unit.block, reason: 'hidden_over_30s' });
+    } else {
+      noteSkipped(index, { what: 'rest_of_block', block: unit.block, reason: 'hidden_over_30s' });
+      requestReminder(index);
+    }
+    jsPsych.abortTimelineByName(GO_NO_GO_UNIT);
+    return last ? 'skipped_rest_of_game' : 'skipped_rest_of_block';
+  }
+  // A practice or quiz trial finished, or the one the page was hidden during.
+  const practised = jsPsych.data.get().values()
+    .some((row) => row.module_element === index && GO_NO_GO_PREPARATION.has(row.trialphase))
+    || (trial?.module_element === index && GO_NO_GO_PREPARATION.has(trial.trialphase));
+  if (unit?.kind === 'preparation' && practised) {
+    noteSkipped(index, { what: 'rest_of_practice', reason: 'hidden_over_30s' });
+    requestReminder(index);
+    jsPsych.abortTimelineByName(GO_NO_GO_UNIT);
+    return 'skipped_rest_of_practice';
+  }
+  return 'logged';
 }
 
 /**

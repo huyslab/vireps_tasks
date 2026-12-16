@@ -96,7 +96,10 @@ test('vigour-test entry persists the PIT ratings without adding a break', async 
     });
 
     const before = await getPendingCount();
-    createVigourTestTimeline({ session: 'wk0' })[0].on_start();
+    // The instructions screen, after the preload: the first thing the participant sees.
+    createVigourTestTimeline({ session: 'wk0' })
+      .find((item) => item.type === jsPsychHtmlButtonResponse)
+      .on_start();
     await new Promise((resolve) => setTimeout(resolve, 1500));
 
     const after = await getPendingCount();

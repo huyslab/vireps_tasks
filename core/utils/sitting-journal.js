@@ -44,6 +44,13 @@ import { ensureSingleTab } from './single-tab.js';
  *
  * Retention: a closed sitting is kept while its record is still queued, and otherwise for
  * RETENTION_MS after it ended, and at most MAX_CLOSED_SITTINGS of them.
+ *
+ * Resumption (plan, phase C): a sitting opened as resumable stays open after its page
+ * closes, for up to RESUME_WINDOW_MS from its last sign of life, so staff can resume it.
+ * What it recorded is queued for upload all the same, and the journal's snapshot is moved
+ * up to what was queued. The heartbeat carries what resuming needs (module-run.js): the
+ * element and block running, the last trial to start, element outcomes, and jsPsych's
+ * data properties. Staff closing it, or the window passing, closes it as abandoned.
  */
 
 const DB_NAME = 'vireps_sitting_journal';
@@ -59,10 +66,15 @@ const HEARTBEATS = 'heartbeats';
 
 const HEARTBEAT_MS = 2000;
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+// How long an interrupted sitting can be resumed, from its last sign of life.
+const RESUME_WINDOW_MS = 12 * 60 * 60 * 1000;
 const MAX_CLOSED_SITTINGS = 20;
 
 let dbPromise = null;
-/** The sitting this page is running: { record_id, interactionCount, heartbeat }. */
+/**
+ * The sitting this page is running: { record_id, interactionCount, heartbeat, progress,
+ * dataProperties }. progress and dataProperties ride along with every heartbeat.
+ */
 let current = null;
 let warnedAboutWrites = false;
 
@@ -136,10 +148,30 @@ function plainRow(row) {
     return copy;
 }
 
+/** The heartbeat document: when the sitting was last alive, and where it had got to. */
+function heartbeatOf(now) {
+    return {
+        record_id: current.record_id,
+        last_alive: now,
+        progress: current.progress ?? null,
+        data_properties: current.dataProperties ?? null
+    };
+}
+
 function touch() {
     if (!current) return;
-    const { record_id } = current;
-    write([HEARTBEATS], (tx) => tx.objectStore(HEARTBEATS).put({ record_id, last_alive: Date.now() }));
+    const heartbeat = heartbeatOf(Date.now());
+    write([HEARTBEATS], (tx) => tx.objectStore(HEARTBEATS).put(heartbeat));
+}
+
+/**
+ * Records where the module run has got to (module-run.js). Fire and forget.
+ * @param {Object} progress
+ */
+function recordProgress(progress) {
+    if (!current) return;
+    current.progress = progress;
+    touch();
 }
 
 function stopHeartbeat() {
@@ -155,6 +187,8 @@ function stopHeartbeat() {
  *   clinician_email (optional) and device_info: what buildRedcapPayload needs.
  * @param {number} [interactionCount] - Interaction events jsPsych has recorded so far, so
  *   each journalled event's index is its position in jsPsych's interaction data.
+ *   A module run that can be resumed also gives resumable: true, launch_query (the
+ *   experiment page's query string) and element_fingerprints (resume-plan.js).
  * @returns {Promise<boolean>} Whether the sitting is journalled (false when data must not be kept).
  */
 async function openSitting(sitting, interactionCount = 0) {
@@ -162,10 +196,47 @@ async function openSitting(sitting, interactionCount = 0) {
     current = null;
     if (isCollectionSuppressed()) return false;
     const now = Date.now();
-    current = { record_id: sitting.record_id, interactionCount, heartbeat: null };
+    current = { record_id: sitting.record_id, interactionCount, heartbeat: null, progress: null, dataProperties: null };
+    const heartbeat = heartbeatOf(now);
     await write([SITTINGS, HEARTBEATS], (tx) => {
         tx.objectStore(SITTINGS).put({ ...sitting, status: 'open', opened_at: now, ended_at: null });
-        tx.objectStore(HEARTBEATS).put({ record_id: sitting.record_id, last_alive: now });
+        tx.objectStore(HEARTBEATS).put(heartbeat);
+    });
+    current.heartbeat = setInterval(touch, HEARTBEAT_MS);
+    return true;
+}
+
+/**
+ * Carries on journalling an interrupted sitting in a new segment (plan, C6). Its rows so
+ * far are already back in jsPsych's memory (see prepareResume).
+ * @param {string} record_id
+ * @param {Object} segment - What the resumption log records about the segment.
+ * @param {Object} carried
+ * @param {number} carried.interactionCount - Interaction events in jsPsych's memory now.
+ * @param {Object|null} carried.progress - The progress the journal last recorded.
+ * @param {Object|null} carried.dataProperties
+ * @returns {Promise<boolean>}
+ */
+async function resumeSitting(record_id, segment, { interactionCount, progress, dataProperties }) {
+    stopHeartbeat();
+    current = null;
+    if (isCollectionSuppressed()) return false;
+    const now = Date.now();
+    current = { record_id, interactionCount, heartbeat: null, progress, dataProperties };
+    const heartbeat = heartbeatOf(now);
+    await write([SITTINGS, HEARTBEATS], (tx) => {
+        const sittings = tx.objectStore(SITTINGS);
+        sittings.get(record_id).onsuccess = (event) => {
+            const sitting = event.target.result;
+            if (!sitting) return;
+            sittings.put({
+                ...sitting,
+                status: 'open',
+                ended_at: null,
+                segments: [...(sitting.segments ?? []), { ...segment, resumed_at: now }]
+            });
+        };
+        tx.objectStore(HEARTBEATS).put(heartbeat);
     });
     current.heartbeat = setInterval(touch, HEARTBEAT_MS);
     return true;
@@ -179,9 +250,14 @@ function recordTrial(row) {
     if (!current || !Number.isInteger(row?.trial_index)) return;
     const { record_id } = current;
     const entry = { record_id, kind: 'trial', index: row.trial_index, row: plainRow(row) };
+    // The properties tasks set with addProperties (warning counts and the like) as they
+    // stand after this trial, so a resumed segment carries them on.
+    const properties = window.jsPsych?.data?.dataProperties;
+    if (properties) current.dataProperties = JSON.parse(JSON.stringify(properties));
+    const heartbeat = heartbeatOf(Date.now());
     write([ENTRIES, HEARTBEATS], (tx) => {
         tx.objectStore(ENTRIES).put(entry);
-        tx.objectStore(HEARTBEATS).put({ record_id, last_alive: Date.now() });
+        tx.objectStore(HEARTBEATS).put(heartbeat);
     });
 }
 
@@ -212,9 +288,10 @@ async function recordSnapshot(record_id, snapshot, final) {
     if (!current || current.record_id !== record_id) return;
     if (final) stopHeartbeat();
     const now = Date.now();
+    const heartbeat = heartbeatOf(now);
     await write([SNAPSHOTS, SITTINGS, HEARTBEATS], (tx) => {
         tx.objectStore(SNAPSHOTS).put({ record_id, ...snapshot, saved_at: now });
-        tx.objectStore(HEARTBEATS).put({ record_id, last_alive: now });
+        tx.objectStore(HEARTBEATS).put(heartbeat);
         if (final) {
             const sittings = tx.objectStore(SITTINGS);
             sittings.get(record_id).onsuccess = (event) => {
@@ -263,14 +340,15 @@ function snapshotOfJournal(snapshot) {
 const NO_SNAPSHOT = { rows: [], interactions: [], device_info: null };
 
 /**
- * Queues a sitting whose page closed before its module ended, rebuilt from the snapshot
- * the outbox last accepted for it plus what the journal recorded after that snapshot.
+ * Rebuilds what a sitting recorded: the snapshot the outbox last accepted for it plus what
+ * the journal recorded after that snapshot.
  * @param {Object} sitting
- * @returns {Promise<{record_id: string, outcome: string, trials?: number}>} outcome
- *   'deferred' leaves the sitting open for the next try; every other outcome closes it.
- * @throws If the outbox or the journal cannot be read; the sitting stays open.
+ * @returns {Promise<Object>} { behind: true } when the outbox sent a snapshot the journal
+ *   has no copy of; otherwise { base, laterTrials, laterInteractions, accepted, heartbeat,
+ *   lastAlive, completed }.
+ * @throws If the outbox or the journal cannot be read.
  */
-async function recoverSitting(sitting) {
+async function rebuildSitting(sitting) {
     const { record_id } = sitting;
     // A read failure throws here rather than reading as "nothing queued": an unreadable
     // outbox may hold a newer snapshot than the journal (the final one, even), which a
@@ -286,7 +364,6 @@ async function recoverSitting(sitting) {
     ]);
     const lastAlive = heartbeat?.last_alive ?? sitting.opened_at;
     const completed = Boolean(accepted?.completed);
-    const closedStatus = completed ? 'completed' : 'abandoned';
 
     let base;
     if (queued) {
@@ -294,14 +371,17 @@ async function recoverSitting(sitting) {
     } else if (!accepted) {
         // Nothing reached the outbox for this sitting: the journal is all there is.
         base = snapshot ? snapshotOfJournal(snapshot) : NO_SNAPSHOT;
+    } else if (accepted.sent_payload) {
+        // What REDCap last received, kept by the outbox since it was sent.
+        base = snapshotOfPayload(accepted.sent_payload);
     } else if (snapshot?.version === accepted.version) {
         base = snapshotOfJournal(snapshot);
     } else {
-        // The outbox sent a snapshot the journal has no copy of. A rebuild would replace
-        // rows REDCap holds with older versions of them, so REDCap's copy stands. The
-        // journal keeps the later trials for the retention period.
-        await closeSitting(sitting, closedStatus, lastAlive);
-        return { record_id, outcome: 'journal-behind-outbox' };
+        // The outbox sent a snapshot that neither it (a note from before 1.2) nor the
+        // journal has a copy of. A rebuild would replace rows REDCap holds with older
+        // versions of them, so REDCap's copy stands. The journal keeps the later trials
+        // for the retention period.
+        return { behind: true, lastAlive, completed };
     }
 
     const lastBaseTrial = base.rows.at(-1)?.trial_index ?? -1;
@@ -313,15 +393,44 @@ async function recoverSitting(sitting) {
         .filter((entry) => entry.kind === 'interaction' && entry.index >= base.interactions.length)
         .sort((a, b) => a.index - b.index)
         .map((entry) => entry.row);
+    return { behind: false, base, laterTrials, laterInteractions, accepted, heartbeat, lastAlive, completed };
+}
+
+/** Whether an interrupted sitting can still be resumed. */
+function isResumable(sitting, lastAlive, now = Date.now()) {
+    return sitting.resumable === true && now - lastAlive < RESUME_WINDOW_MS;
+}
+
+/**
+ * Queues a sitting whose page closed before its module ended, rebuilt by rebuildSitting.
+ * A sitting that can still be resumed stays open, and the journal's snapshot moves up to
+ * what was queued; any other is closed.
+ * @param {Object} sitting
+ * @param {{keepOpen?: boolean}} [options]
+ * @returns {Promise<{record_id: string, outcome: string, trials?: number}>} outcome
+ *   'deferred' leaves the sitting open for the next try; 'kept-open' (queued, or nothing
+ *   new) leaves it open to resume; every other outcome closes it.
+ * @throws If the outbox or the journal cannot be read; the sitting stays open.
+ */
+async function recoverSitting(sitting, { keepOpen = false } = {}) {
+    const { record_id } = sitting;
+    const rebuilt = await rebuildSitting(sitting);
+    const closedStatus = rebuilt.completed ? 'completed' : 'abandoned';
+    if (rebuilt.behind) {
+        await closeSitting(sitting, closedStatus, rebuilt.lastAlive);
+        return { record_id, outcome: 'journal-behind-outbox' };
+    }
+    const { base, laterTrials, laterInteractions, accepted, heartbeat, lastAlive, completed } = rebuilt;
 
     // Nothing happened after that snapshot, which the outbox holds or has sent.
     if (laterTrials.length === 0 && laterInteractions.length === 0) {
+        if (keepOpen) return { record_id, outcome: 'kept-open' };
         await closeSitting(sitting, closedStatus, lastAlive);
         return { record_id, outcome: 'nothing-new' };
     }
 
     const trials = [...base.rows, ...laterTrials];
-    const payload = buildRedcapPayload(sitting, {
+    const content = {
         jspsych_data: JSON.stringify(trials),
         interaction_data: JSON.stringify([...base.interactions, ...laterInteractions]),
         device_info: base.device_info ?? sitting.device_info ?? null,
@@ -331,14 +440,32 @@ async function recoverSitting(sitting) {
             recovered_at: new Date().toISOString(),
             trials_after_last_snapshot: laterTrials.length,
             interactions_after_last_snapshot: laterInteractions.length
-        }
-    }, completed);
+        },
+        ...(heartbeat?.progress?.log ? { resumption_log: heartbeat.progress.log } : {})
+    };
+    const payload = buildRedcapPayload(sitting, content, completed);
     // Stored only if the outbox has accepted nothing newer since it was read above.
     const stored = await submitRecord(record_id, payload, {
         completed,
         expectedVersion: accepted?.version ?? null
     });
     if (!stored.stored) return { record_id, outcome: 'deferred' };
+    if (keepOpen) {
+        // The journal's snapshot is now what the outbox accepted, so the next rebuild (or
+        // the resumed page) starts from it.
+        const db = await openDB();
+        const tx = db.transaction(SNAPSHOTS, 'readwrite');
+        tx.objectStore(SNAPSHOTS).put({
+            record_id,
+            ...content,
+            last_trial_index: trials.at(-1)?.trial_index ?? -1,
+            interaction_count: base.interactions.length + laterInteractions.length,
+            version: stored.version,
+            saved_at: Date.now()
+        });
+        await completion(tx);
+        return { record_id, outcome: 'kept-open', trials: trials.length };
+    }
     await closeSitting(sitting, closedStatus, lastAlive);
     return { record_id, outcome: 'recovered', trials: trials.length };
 }
@@ -379,8 +506,7 @@ let recovering = null;
  * single-tab lock, so no other page can still be running one of those sittings. A call
  * made while one is running joins it.
  *
- * Until resumption exists (plan, phase C) a closed page ends its sitting: what it
- * recorded is uploaded, and the next launch starts a new sitting.
+ * A sitting that can still be resumed stays open; any other is closed once queued.
  *
  * Nothing is queued from a device the relay has confirmed is not approved (on the setup
  * page; experiment pages do not journal or recover in demo mode at all): its interrupted
@@ -407,6 +533,11 @@ async function recoverAll() {
     const interrupted = sittings.filter(
         (sitting) => sitting.status === 'open' && sitting.record_id !== current?.record_id
     );
+    const lastAlive = new Map();
+    for (const sitting of interrupted) {
+        const heartbeat = await readOne(HEARTBEATS, sitting.record_id).catch(() => null);
+        lastAlive.set(sitting.record_id, heartbeat?.last_alive ?? sitting.opened_at);
+    }
     if (interrupted.length > 0 && !(await deviceAllowsUploads())) {
         return {
             checked: false,
@@ -416,7 +547,8 @@ async function recoverAll() {
     const outcomes = [];
     for (const sitting of interrupted) {
         try {
-            outcomes.push(await recoverSitting(sitting));
+            const keepOpen = isResumable(sitting, lastAlive.get(sitting.record_id));
+            outcomes.push(await recoverSitting(sitting, { keepOpen }));
         } catch (error) {
             console.error(`sitting-journal: could not recover ${sitting.record_id}:`, error);
             outcomes.push({ record_id: sitting.record_id, outcome: 'deferred' });
@@ -427,6 +559,78 @@ async function recoverAll() {
     });
     for (const outcome of outcomes) console.log('sitting-journal:', outcome);
     return { checked: outcomes.every(({ outcome }) => outcome !== 'deferred'), outcomes };
+}
+
+/**
+ * Open sittings that can be resumed, newest first, with when each was last alive.
+ * @param {Object} [match] - Only sittings with these participant_id, session and module.
+ * @returns {Promise<Array<{sitting: Object, last_alive: number, progress: Object|null}>>}
+ */
+async function listResumableSittings(match = null) {
+    const sittings = await readAll(SITTINGS);
+    const found = [];
+    for (const sitting of sittings) {
+        if (sitting.status !== 'open' || sitting.record_id === current?.record_id) continue;
+        if (match && ['participant_id', 'session', 'module'].some((key) => sitting[key] !== match[key])) continue;
+        const heartbeat = await readOne(HEARTBEATS, sitting.record_id);
+        const last_alive = heartbeat?.last_alive ?? sitting.opened_at;
+        if (!isResumable(sitting, last_alive)) continue;
+        found.push({ sitting, last_alive, progress: heartbeat?.progress ?? null });
+    }
+    return found.sort((a, b) => b.last_alive - a.last_alive);
+}
+
+/**
+ * Everything a page needs to carry on an interrupted sitting: its rows and interaction
+ * events so far (what REDCap holds plus what the journal recorded after it), and the
+ * progress and data properties the heartbeat last carried. Queues what is new first.
+ * @param {string} record_id
+ * @returns {Promise<{ok: true, sitting, rows, interactions, device_info, progress,
+ *   data_properties, last_alive} | {ok: false, reason: string}>}
+ */
+async function prepareResume(record_id) {
+    await recoverInterruptedSittings();
+    const sitting = await readOne(SITTINGS, record_id);
+    if (!sitting || sitting.status !== 'open') return { ok: false, reason: 'closed' };
+    const rebuilt = await rebuildSitting(sitting);
+    if (rebuilt.behind) {
+        await closeSitting(sitting, rebuilt.completed ? 'completed' : 'abandoned', rebuilt.lastAlive);
+        return { ok: false, reason: 'journal-behind-outbox' };
+    }
+    if (!isResumable(sitting, rebuilt.lastAlive)) return { ok: false, reason: 'expired' };
+    return {
+        ok: true,
+        sitting,
+        rows: [...rebuilt.base.rows, ...rebuilt.laterTrials],
+        interactions: [...rebuilt.base.interactions, ...rebuilt.laterInteractions],
+        device_info: rebuilt.base.device_info ?? sitting.device_info ?? null,
+        progress: rebuilt.heartbeat?.progress ?? null,
+        data_properties: rebuilt.heartbeat?.data_properties ?? null,
+        last_alive: rebuilt.lastAlive
+    };
+}
+
+/**
+ * Closes an interrupted sitting staff chose not to resume: what it recorded is queued, and
+ * the rest of its module is not run. If the queue cannot take it yet, the sitting stops
+ * being resumable and the next recovery closes it.
+ * @param {string} record_id
+ * @returns {Promise<string>} The recovery outcome.
+ */
+async function closeInterruptedSitting(record_id) {
+    const db = await openDB();
+    const sitting = await readOne(SITTINGS, record_id);
+    if (!sitting || sitting.status !== 'open') return 'closed';
+    const notResumable = { ...sitting, resumable: false, close_requested_at: Date.now() };
+    const tx = db.transaction(SITTINGS, 'readwrite');
+    tx.objectStore(SITTINGS).put(notResumable);
+    await completion(tx);
+    try {
+        return (await recoverSitting(notResumable)).outcome;
+    } catch (error) {
+        console.error(`sitting-journal: could not close ${record_id} yet:`, error);
+        return 'deferred';
+    }
 }
 
 /** Read-only views, for diagnostics on a tablet and for tests. */
@@ -449,7 +653,13 @@ async function readJournal(record_id) {
 }
 
 export {
+    RESUME_WINDOW_MS,
     openSitting,
+    resumeSitting,
+    recordProgress,
+    listResumableSittings,
+    prepareResume,
+    closeInterruptedSitting,
     recordTrial,
     recordInteraction,
     recordSnapshot,

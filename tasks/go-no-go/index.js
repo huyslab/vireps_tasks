@@ -1,1 +1,1 @@
-export { createGoNoGoTimeline, computeRelativeGoNoGoBonus } from './timeline.js';
+export { createGoNoGoTimeline, computeRelativeGoNoGoBonus, GO_NO_GO_RESUME, goNoGoLongHide } from './timeline.js';

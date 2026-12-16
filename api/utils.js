@@ -2,6 +2,8 @@ import { loadSequence, loadCSS, bonusTrial, isTouchDevice } from '@utils/index.j
 import { TaskRegistry, globalConfig, globalConfigOptions } from './task-registry.js';
 import { messages } from './messages.js';
 import { ModuleRegistry } from './module-registry.js';
+import { OUTCOME, ratedElementOf, structureFingerprint } from '@utils/resume-plan.js';
+import { elementFinished, elementSkipped, elementStarted, outcomeOf, reminderTrial } from '@utils/module-run.js';
 
 /**
  * Get a task from the registry with global config merged
@@ -280,19 +282,32 @@ export function getModule(moduleName) {
 // nested timelines the task itself contains.
 export const DEMO_MODULE_ELEMENT_TIMELINE_NAME = 'demo-module-element';
 
+/** Whether every element of a module can be resumed after an interruption (plan, phase C). */
+export function isModuleResumable(moduleName) {
+    return getModule(moduleName).elements.every(
+        (element) => element.type !== 'task' || Boolean(getTask(element.name).resume)
+    );
+}
+
 /**
- * Create a timeline for a module by processing all its elements
- * @param {string} moduleName - Name of the module
- * @param {Object} config - Module configuration object
- * @returns {Promise<Array>} Flattened timeline array for all module elements
+ * Builds a module run: one wrapper per module element, which tags its rows with
+ * `module_element`, records how it ended (module-run.js), and runs it only if it should:
+ *   - in a resumed sitting, the plan (core/utils/resume-plan.js) says which elements ended
+ *     earlier, which are skipped, and where the interrupted one carries on (resume_from);
+ *   - ratings run only after the task they rate ran to its end.
+ * @param {string} moduleName
+ * @param {Object} config - Module configuration, plus `resume`: { plan } for a resumed sitting.
+ * @returns {Promise<{timeline: Array, elements: Array, contracts: Array, fingerprints: Array<string>,
+ *   resumable: boolean}>}
  */
-export async function createModuleTimeline(moduleName, config) {
+export async function buildModuleRun(moduleName, config) {
     // Get module
     const module = getModule(moduleName);
     const {
         enableDemoNavigation = false,
         onDemoElementStart,
         onDemoElementFinish,
+        resume = null,
         ...moduleRunConfig
     } = config || {};
 
@@ -302,11 +317,15 @@ export async function createModuleTimeline(moduleName, config) {
             element.__task = getTask(element.name);
         }
     });
+    const contracts = module.elements.map(element => element.__task?.resume ?? null);
+    const plan = resume?.plan?.elements ?? null;
 
-    const elementSettings = module.elements.map(element => ({
+    const elementSettings = module.elements.map((element, index) => ({
         ...module.moduleConfig,
         ...element.config,
-        ...moduleRunConfig
+        ...moduleRunConfig,
+        module_element: index,
+        ...(plan?.[index]?.action === 'continue' ? { resume_from: plan[index].from } : {})
     }));
 
     // Create timeline for each element in the module
@@ -324,30 +343,74 @@ export async function createModuleTimeline(moduleName, config) {
     });
 
     const result = await Promise.all(timelines);
+    const fingerprints = result.map(elementTimeline => structureFingerprint(elementTimeline));
 
-    if (enableDemoNavigation) {
-        return result.map((elementTimeline, index) => {
-            const element = module.elements[index];
-            const elementInfo = {
-                index,
-                type: element.type,
-                name: element.name || element.config?.text || element.type,
-                config: element.config || {},
-                onDemoSkip: typeof element.__task?.onDemoSkip === 'function'
-                    ? () => element.__task.onDemoSkip(elementSettings[index])
-                    : null
-            };
+    const timeline = result.map((elementTimeline, index) => {
+        const element = module.elements[index];
+        const contract = contracts[index];
+        const steps = Array.isArray(elementTimeline) ? elementTimeline : [elementTimeline];
+        const rated = ratedElementOf(module.elements, index);
+        const wrapper = {
+            timeline: [
+                // A task carried on after an interruption opens with a reminder screen.
+                ...(contract ? [reminderTrial(index, contract, element.config ?? {})] : []),
+                ...steps
+            ],
+            data: { module_element: index },
+            conditional_function: () => {
+                // Read when the element comes up: the page may still change the plan after
+                // building (an element whose trials changed since the interruption).
+                const action = plan?.[index]?.action ?? 'run';
+                if (action === 'done' || action === 'skip') return false;
+                if (rated !== null && outcomeOf(rated) !== OUTCOME.COMPLETED) {
+                    elementSkipped(index, 'rated_task_not_completed');
+                    return false;
+                }
+                return true;
+            },
+            on_timeline_start: () => {
+                elementStarted(index);
+                if (enableDemoNavigation) onDemoElementStart?.(demoInfo(index));
+            },
+            on_timeline_finish: () => {
+                elementFinished(index);
+                if (enableDemoNavigation) onDemoElementFinish?.(demoInfo(index));
+            }
+        };
+        if (enableDemoNavigation) wrapper.name = DEMO_MODULE_ELEMENT_TIMELINE_NAME;
+        return wrapper;
+    });
 
-            return {
-                name: DEMO_MODULE_ELEMENT_TIMELINE_NAME,
-                timeline: Array.isArray(elementTimeline) ? elementTimeline : [elementTimeline],
-                on_timeline_start: () => onDemoElementStart?.(elementInfo),
-                on_timeline_finish: () => onDemoElementFinish?.(elementInfo)
-            };
-        });
+    function demoInfo(index) {
+        const element = module.elements[index];
+        return {
+            index,
+            type: element.type,
+            name: element.name || element.config?.text || element.type,
+            config: element.config || {},
+            onDemoSkip: typeof element.__task?.onDemoSkip === 'function'
+                ? () => element.__task.onDemoSkip(elementSettings[index])
+                : null
+        };
     }
 
-    return result.flat();
+    return {
+        timeline,
+        elements: module.elements,
+        contracts,
+        fingerprints,
+        resumable: isModuleResumable(moduleName)
+    };
+}
+
+/**
+ * Create a timeline for a module by processing all its elements
+ * @param {string} moduleName - Name of the module
+ * @param {Object} config - Module configuration object
+ * @returns {Promise<Array>} One timeline per module element (see buildModuleRun)
+ */
+export async function createModuleTimeline(moduleName, config) {
+    return (await buildModuleRun(moduleName, config)).timeline;
 }
 
 /**

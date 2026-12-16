@@ -333,8 +333,89 @@ test('an update still downloading does not hold up a session that has a complete
         expect(session.copy).toBe(firstVersion);
         expect(await page.evaluate(async () => Boolean((await navigator.serviceWorker.getRegistration()).installing)))
             .toBe(true);
+
+        // The download finishes mid-session. Left waiting, the update would take over by
+        // itself if the session's page were killed, so it is refused instead.
+        releaseHeld();
+        const finished = await page.evaluate(async () => {
+            const registration = await navigator.serviceWorker.getRegistration();
+            const installing = registration.installing;
+            if (installing && installing.state !== 'redundant') {
+                await new Promise((resolveState) => installing.addEventListener('statechange', () => {
+                    if (['installed', 'activated', 'redundant'].includes(installing.state)) resolveState();
+                }));
+            }
+            return { waiting: Boolean(registration.waiting), installingState: installing?.state || null };
+        });
+        expect(finished).toEqual({ waiting: false, installingState: 'redundant' });
     } finally {
         releaseHeld();
+        await site.close();
+    }
+});
+
+test('no update takes over while an interrupted session can be resumed', async ({ context, page }) => {
+    test.setTimeout(FILL_TIMEOUT_MS + 180_000);
+    const site = await startMirrorSite();
+    try {
+        await context.addInitScript(() => {
+            window.__enableOfflineCopyForTesting = true;
+            window.__redcapDeviceStatusForTesting = { approved: true };
+        });
+        const firstVersion = await prepareOnLauncher(page, site);
+
+        // A session was interrupted on this tablet and can still be resumed.
+        await page.evaluate(async () => {
+            const journal = await import('/core/utils/sitting-journal.js');
+            await journal.listSittings();
+            const db = await new Promise((resolveDb, reject) => {
+                const request = indexedDB.open('vireps_sitting_journal');
+                request.onsuccess = () => resolveDb(request.result);
+                request.onerror = () => reject(request.error);
+            });
+            await new Promise((resolveWrite, reject) => {
+                const tx = db.transaction(['sittings', 'heartbeats'], 'readwrite');
+                const record_id = 'QRYAZA_2026-12-16_09:00:00';
+                tx.objectStore('sittings').put({
+                    record_id,
+                    participant_id: 'QRYAZA',
+                    session: 'wk0',
+                    module: 'module_1',
+                    status: 'open',
+                    resumable: true,
+                    opened_at: Date.now(),
+                    launch_query: 'participant_id=QRYAZA&session_number=1&module=module_1'
+                });
+                tx.objectStore('heartbeats').put({ record_id, last_alive: Date.now() });
+                tx.oncomplete = resolveWrite;
+                tx.onerror = () => reject(tx.error);
+            });
+            db.close();
+        });
+
+        // A release lands. The launcher looks for it, but nothing installs or takes over.
+        site.publish('9.9.9-test');
+        await page.goto(`${site.origin}/index.html`);
+        const status = page.locator('#offlineCopyStatus');
+        await expect(status).toContainText('once the interrupted session is resumed or closed', { timeout: FILL_TIMEOUT_MS });
+        await expect(status).not.toContainText('9.9.9-test');
+        const held = await page.evaluate(async () => {
+            const registration = await navigator.serviceWorker.getRegistration();
+            return {
+                waiting: Boolean(registration.waiting),
+                caches: (await caches.keys()).filter((name) => name.startsWith('vireps-offline-'))
+            };
+        });
+        expect(held).toEqual({ waiting: false, caches: [`vireps-offline-${firstVersion}`] });
+
+        // Closed, the session no longer holds the update back.
+        const close = page.locator('#interruptedClose');
+        await close.click();
+        await close.click();
+        await expect(page.locator('#interruptedSession')).toBeHidden();
+        await page.goto(`${site.origin}/index.html`);
+        await expect(status).toContainText('Ready to run without internet (version 9.9.9-test', { timeout: FILL_TIMEOUT_MS });
+    } finally {
         await site.close();
     }
 });

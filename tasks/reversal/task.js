@@ -21,6 +21,7 @@ import {
     showTaskProgress,
     updateTaskProgress,
     completeTaskProgress } from "@utils/index.js"
+import { reversalTrialKey } from "./resume.js"
 
 // First preload for task
 const reversal_preload = createPreloadTrial(
@@ -49,19 +50,12 @@ function generateReversalBlocks(settings) {
     // Parse the pre-defined trial sequence from JSON
     let reversal_timeline = JSON.parse(reversal_json);
 
-    // Handle task resumption - remove already completed blocks/trials
-    if (window.last_state && window.last_state.includes("reversal_block_")) {
-        const last_block = parseInt(window.last_state.split("_")[2]) - 1;
-        const last_trial = parseInt(window.last_state.split("_")[4]);
+    // Resumed after an interruption (tasks/reversal/resume.js): trials already finished, and
+    // the one cut off, are never shown again. They stay in the timeline, skipped, so the
+    // rebuilt structure matches the original (core/utils/resume-plan.js).
+    const done = new Set(settings.resume_from?.done ?? []);
 
-        // Remove blocks before the last one
-        reversal_timeline = reversal_timeline.slice(last_block);
-        
-        // Remove trials before the last one in the current block
-        reversal_timeline[0] = reversal_timeline[0].slice(last_trial);
-    }
-    
-    
+
     // Assemble list of blocks with trial structure
     var reversal_blocks = [];
     
@@ -144,6 +138,12 @@ function generateReversalBlocks(settings) {
                         ],
                         // Conditional function determines when to continue the block
                         conditional_function: () => {
+
+                            const key = reversalTrialKey({
+                                block: jsPsych.evaluateTimelineVariable('block'),
+                                trial: jsPsych.evaluateTimelineVariable('trial')
+                            });
+                            if (done.has(key)) return false;
 
                             // Get the performance criterion for this block
                             const criterion = jsPsych.evaluateTimelineVariable('criterion');
@@ -362,9 +362,13 @@ function createReversalTimeline(settings) {
     
     // Preload task assets
     procedure.push(reversal_preload);
-    
-    // Add instruction screens and task blocks
-    procedure = procedure.concat(reversalInstructions(settings));
+
+    // Instruction screens, then the task blocks. A game carried on after an interruption
+    // skips the instructions: the reminder screen (core/utils/module-run.js) stands in.
+    procedure.push({
+        timeline: reversalInstructions(settings),
+        conditional_function: () => !settings.resume_from
+    });
     procedure.push({
         timeline: generateReversalBlocks(settings).flat(),
         on_timeline_finish: completeTaskProgress
@@ -373,4 +377,9 @@ function createReversalTimeline(settings) {
     return procedure;
 }
 
-export { createReversalTimeline, computeRelativeReversalBonus }
+/** The response rule, for the reminder screen of a game carried on after an interruption. */
+const reversalResumeReminder = () => isTouchDevice()
+    ? 'Tap the squirrel you think has the better bag.'
+    : 'Use the left and right arrow keys to pick the squirrel you think has the better bag.';
+
+export { createReversalTimeline, computeRelativeReversalBonus, reversalResumeReminder }

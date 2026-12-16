@@ -483,7 +483,9 @@ export function createPavlovianLotteryTimeline(settings) {
     `,
     choices: ['Continue'],
     simulation_options: { data: { response: 0 } },
-    post_trial_gap: 800 // Brief pause before next part of experiment
+    post_trial_gap: 800, // Brief pause before next part of experiment
+    // The spins are otherwise saved only by the next task's first checkpoint.
+    on_start: () => updateState('pavlovian_lottery_end')
   };
 
   // Build the full experiment timeline

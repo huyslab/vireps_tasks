@@ -6,7 +6,8 @@
 // Import communication utility for sending messages to parent window
 import { postToParent, saveDataREDCap, startSnapshotsWhenHidden } from './data-handling.js';
 import { createREDCapRecordId } from './participant-id.js';
-import { openSitting } from './sitting-journal.js';
+import { openSitting, recordProgress, resumeSitting } from './sitting-journal.js';
+import { logSegment, moduleRunProgress, watchLongHides } from './module-run.js';
 import { preventParticipantTermination } from './participation-validation.js';
 import { formatDateString } from './calculations.js';
 import { startScreenWakeLock } from './wake-lock.js';
@@ -154,7 +155,7 @@ function createPreloadTrial(images, task_name, audio = []) {
         data: {
             trialphase: `${task_name}_preload`,
         },
-        on_start: () => {
+        on_finish: () => {
             console.log("load_successful");
             postToParent({ message: "load_successful" });
         },
@@ -224,17 +225,40 @@ function logDeviceInfo() {
 const enterExperiment = {
     type: jsPsychCallFunction,
     func: function() {
-        // Record the sitting start time now that jsPsych has actually begun running -
-        // getStartTime() is unset until jsPsych.run()/simulate() starts the timeline,
-        // so this can't be read any earlier (e.g. in the entry HTML before jsPsych.run()).
-        window.module_start_time = formatDateString(jsPsych.getStartTime());
+        // A sitting carried on after an interruption (experiment.html sets this; plan,
+        // phase C). It keeps its start time, so its REDCap record, and its rows so far.
+        const resuming = window.__resumeContext ?? null;
+        const moduleRun = window.__moduleRunInfo ?? null;
 
-        // Save all URL parameters to jsPsych data for experiment tracking
-        saveUrlParameters();
+        if (resuming) {
+            window.module_start_time = resuming.sitting.sitting_start_time;
+            // The properties tasks keep with addProperties (warning counts and the like), as
+            // they stood when the page stopped, then this segment's number. Set before the
+            // earlier rows are back, since addProperties rewrites every row in memory.
+            const { segment: _earlierSegment, ...properties } = resuming.data_properties ?? {};
+            jsPsych.data.addProperties({ ...properties, segment: resuming.segment });
+            // The earlier rows and interaction events, back in memory ahead of this
+            // segment's, so tasks count them and every snapshot carries the whole sitting.
+            // addProperties had given every row in memory those properties' latest values;
+            // rows the journal recorded before a change get them here. Each row keeps the
+            // segment it came from.
+            for (const row of resuming.rows) jsPsych.data.get().push({ ...row, ...properties });
+            jsPsych.data.getInteractionData().trials.unshift(...resuming.interactions);
+        } else {
+            // Record the sitting start time now that jsPsych has actually begun running -
+            // getStartTime() is unset until jsPsych.run()/simulate() starts the timeline,
+            // so this can't be read any earlier (e.g. in the entry HTML before jsPsych.run()).
+            window.module_start_time = formatDateString(jsPsych.getStartTime());
 
-        jsPsych.data.addProperties({
-            n_warnings: 0
-        })
+            // Save all URL parameters to jsPsych data for experiment tracking
+            saveUrlParameters();
+
+            jsPsych.data.addProperties({
+                n_warnings: 0,
+                // A module run numbers its segments; a resumed one carries on from 2.
+                ...(moduleRun ? { segment: 1 } : {})
+            })
+        }
 
         // Prevent participant from terminating experiment unless in debug mode
         if (!(window.participantID && window.participantID.includes("debug"))) {
@@ -245,8 +269,19 @@ const enterExperiment = {
         // lock again if Android temporarily backgrounds the installed web app.
         startScreenWakeLock();
 
-        // Capture device/viewport covariates
+        // Capture device/viewport covariates. A resumed sitting keeps those of its first
+        // segment as its device_info; this segment's go into the resumption log.
         logDeviceInfo();
+        if (resuming) {
+            logSegment({ started_at: new Date().toISOString(), device_info: window.deviceInfo, ...resuming.segmentLog });
+            window.deviceInfo = resuming.device_info ?? window.deviceInfo;
+        } else if (moduleRun) {
+            logSegment({
+                started_at: new Date().toISOString(),
+                app_version: APP_VERSION,
+                offline_copy_version: window.offlineCopyVersion || null
+            });
+        }
 
         // From here every finished trial is written to this device as it ends (the sitting
         // journal), and a snapshot is taken whenever the page is hidden. A participant code
@@ -257,7 +292,13 @@ const enterExperiment = {
         } catch (error) {
             console.warn('Sitting not journalled:', error.message);
         }
-        if (record_id) {
+        if (record_id && resuming) {
+            resumeSitting(record_id, { segment: resuming.segment, ...resuming.segmentLog }, {
+                interactionCount: jsPsych.data.getInteractionData().count(),
+                progress: moduleRunProgress(),
+                dataProperties: resuming.data_properties ?? null
+            });
+        } else if (record_id) {
             openSitting({
                 record_id,
                 participant_id: window.participantID,
@@ -265,9 +306,18 @@ const enterExperiment = {
                 session: window.session,
                 module: window.module,
                 clinician_email: window.clinicianEmail || undefined,
-                device_info: window.deviceInfo || null
-            }, jsPsych.data.getInteractionData().count());
+                device_info: window.deviceInfo || null,
+                // What resuming it needs (plan, phase C): only module runs can be resumed.
+                ...(moduleRun ? {
+                    resumable: moduleRun.resumable,
+                    launch_query: moduleRun.launchQuery,
+                    element_fingerprints: moduleRun.fingerprints
+                } : {})
+            }, jsPsych.data.getInteractionData().count()).then(() => {
+                if (moduleRun) recordProgress(moduleRunProgress());
+            });
         }
+        if (moduleRun) watchLongHides();
         startSnapshotsWhenHidden();
 
         // Register a requested receipt immediately, so REDCap can schedule the one-hour

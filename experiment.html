@@ -168,7 +168,8 @@
            asynchronous IndexedDB/device checks rather than by static media queries. */
         #pending-data-overlay,
         #demo-mode-overlay,
-        #offline-gate-overlay {
+        #offline-gate-overlay,
+        #resume-overlay {
             display: none;
             flex-direction: column;
             gap: 20px;
@@ -187,7 +188,8 @@
         }
         #pending-data-overlay p,
         #demo-mode-overlay p,
-        #offline-gate-overlay p {
+        #offline-gate-overlay p,
+        #resume-overlay p {
             font-size: clamp(16px, 4vw, 20px);
             color: var(--rlm-ink);
             line-height: 1.4;
@@ -255,9 +257,29 @@
             background: var(--rlm-accent);
             transition: width 0.2s linear;
         }
+        #resume-overlay .resume-actions {
+            display: flex;
+            gap: 16px;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+        #resume-overlay #resume-countdown[data-tone="problem"] {
+            color: #b3261e;
+        }
+        #resume-close {
+            background: var(--rlm-surface);
+            color: var(--rlm-ink);
+            border: 1px solid rgba(24, 43, 75, 0.28);
+            padding: 14px 32px;
+            font-size: 16px;
+            font-weight: 600;
+            border-radius: 8px;
+            cursor: pointer;
+        }
         #pending-data-continue,
         #demo-mode-continue,
-        #offline-gate-retry {
+        #offline-gate-retry,
+        #resume-continue {
             background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
             color: white;
             border: none;
@@ -300,6 +322,17 @@
         <button id="offline-gate-retry" type="button" hidden>Try again</button>
     </div>
 
+    <!-- Resuming a sitting interrupted on this tablet (plan, phase C). Staff-facing. -->
+    <div id="resume-overlay" role="dialog" aria-labelledby="resume-title">
+        <p id="resume-title"><strong>This session was interrupted</strong></p>
+        <p id="resume-message"></p>
+        <p id="resume-countdown" aria-live="polite"></p>
+        <div class="resume-actions">
+            <button id="resume-continue" type="button">Resume</button>
+            <button id="resume-close" type="button">Close it</button>
+        </div>
+    </div>
+
     <div id="demo-mode-overlay">
         <p><strong>This device is not approved for data collection</strong></p>
         <p>The session can be run for demonstration, but <strong>no data will be saved</strong>: nothing is stored on this device and nothing is sent to REDCap. Enrol this device before collecting data from a participant.</p>
@@ -329,17 +362,20 @@
 
     <script type="module">
         import {
-            createModuleTimeline,
+            buildModuleRun,
             createTaskTimeline,
             DEMO_MODULE_ELEMENT_TIMELINE_NAME,
+            getModule,
             getModuleInfo,
             getTask,
-            getTaskInfo
+            getTaskInfo,
+            isModuleResumable
         } from '@api/index.js';
         import {
             enterExperiment,
             getDeviceAuthorizationStatus,
             getPendingCount,
+            isCollectionSuppressed,
             isQueueAvailable,
             onStorageFailure,
             participantIdValidationError,
@@ -348,7 +384,17 @@
         import { isDebugParticipantId, normalizeParticipantCode, participantCodeValidationError } from './core/utils/participant-code.js';
         import { readCompletionReceipt } from './core/utils/completion-receipt.js';
         import { ensureSingleTab } from './core/utils/single-tab.js';
-        import { recordInteraction, recordTrial, recoverInterruptedSittings } from './core/utils/sitting-journal.js';
+        import {
+            closeInterruptedSitting,
+            listResumableSittings,
+            prepareResume,
+            recordInteraction,
+            recordTrial,
+            recoverInterruptedSittings
+        } from './core/utils/sitting-journal.js';
+        import { OUTCOME, planResume, ratedElementOf } from './core/utils/resume-plan.js';
+        import { APP_VERSION } from './core/utils/app-version.js';
+        import { applyResumePlan, startModuleRun, trialStarted } from './core/utils/module-run.js';
         import { showUploadStatus } from './core/utils/upload-status.js';
         import {
             describeProgress,
@@ -472,6 +518,8 @@
             // happens, so a closed page loses at most the trial in progress.
             on_data_update: recordTrial,
             on_interaction_data_update: recordInteraction,
+            // The trial starting, so a resumed sitting never shows one cut off again.
+            on_trial_start: (trial) => trialStarted(trial, jsPsych.getProgress().current_trial_global),
             on_finish: function(data) {
                 demoSkipButton.style.display = 'none';
                 setActiveDemoElement(null);
@@ -484,10 +532,12 @@
             }
         });
 
-        // Function to run the experiment
-        async function runExperiment() {
+        // Function to run the experiment. `resume`, for a sitting carried on after an
+        // interruption: what offerResume prepared.
+        async function runExperiment(resume = null) {
             try {
                 let timeline;
+                let firstTrialIndex = null;
                 if (moduleName) {
                     if (!STUDY_MODULES.has(moduleName)) {
                         throw new Error('The selected module is not available. Please return to the setup page.');
@@ -497,7 +547,7 @@
                     }
 
                     console.log('Module info:', getModuleInfo(moduleName));
-                    timeline = await createModuleTimeline(moduleName, {
+                    const run = await buildModuleRun(moduleName, {
                         session: sessionConfig.session,
                         sequence: sessionConfig.session,
                         stimulus_session: sessionConfig.stimulusSession,
@@ -508,8 +558,20 @@
                             if (activeDemoElement?.index === element.index) {
                                 setActiveDemoElement(null);
                             }
-                        }
+                        },
+                        resume: resume ? { plan: resume.plan } : null
                     });
+                    timeline = run.timeline;
+                    window.__moduleRunInfo = {
+                        resumable: run.resumable,
+                        fingerprints: run.fingerprints,
+                        launchQuery: window.location.search.replace(/^\?/, '')
+                    };
+                    if (resume) {
+                        firstTrialIndex = startResumedRun(run, resume);
+                    } else {
+                        startModuleRun({ elements: run.elements, contracts: run.contracts });
+                    }
                 } else if (taskName) {
                     console.log('Task info:', getTaskInfo(taskName));
                     const taskConfig = { session: window.session };
@@ -551,11 +613,17 @@
                             }
                     }
 
-                    await jsPsych.simulate(fullTimeline, "visual", simulation_options);
+                    // Tests run whole modules in jsPsych's fast data-only mode.
+                    const running = jsPsych.simulate(
+                        fullTimeline, window.__simulationModeForTesting || "visual", simulation_options);
+                    continueTrialIndexFrom(firstTrialIndex);
+                    await running;
                     window.__simulationDone = true;
                 } else {
                     console.log('Running experiment...');
-                    await jsPsych.run(fullTimeline);
+                    const running = jsPsych.run(fullTimeline);
+                    continueTrialIndexFrom(firstTrialIndex);
+                    await running;
                 }
 
             } catch (error) {
@@ -563,6 +631,177 @@
                 // showExperimentError also handles failures detected before that point.
                 showExperimentError(error);
             }
+        }
+
+        /**
+         * A resumed sitting's trial indices carry on from the earlier segments', so every
+         * trial of the sitting keeps a distinct index (the journal is keyed on it).
+         * jsPsych.run() and simulate() create the root timeline synchronously and number
+         * its first trial from the root's index, which they set only if it is still unset.
+         */
+        function continueTrialIndexFrom(index) {
+            if (index === null) return;
+            jsPsych.timeline.index = index;
+        }
+
+        /** What a resumed run carries over; returns the index its first trial takes. */
+        function startResumedRun(run, resume) {
+            const { prepared, plan } = resume;
+            // An interrupted element whose trial sequence is not what it was (another
+            // version of the app) cannot be carried on: the rest of it is skipped (C4).
+            const index = plan.interrupted;
+            const recorded = prepared.sitting.element_fingerprints?.[index];
+            if (index !== null && plan.elements[index].action === 'continue'
+                    && recorded && recorded !== run.fingerprints[index]) {
+                plan.elements[index] = { action: 'skip', reason: 'changed_since_interruption' };
+            }
+            const segment = (prepared.progress?.segment ?? 1) + 1;
+            startModuleRun({
+                elements: run.elements,
+                contracts: run.contracts,
+                segment,
+                outcomes: prepared.progress?.outcomes ?? {},
+                log: prepared.progress?.log ?? null
+            });
+            applyResumePlan(plan);
+            window.clinicianEmail = prepared.sitting.clinician_email || window.clinicianEmail;
+            window.__resumeContext = {
+                sitting: prepared.sitting,
+                rows: prepared.rows,
+                interactions: prepared.interactions,
+                data_properties: prepared.data_properties,
+                device_info: prepared.device_info,
+                segment,
+                segmentLog: {
+                    app_version: APP_VERSION,
+                    offline_copy_version: window.offlineCopyVersion || null,
+                    gap_ms: resume.gapMs,
+                    last_alive: new Date(prepared.last_alive).toISOString(),
+                    interrupted_element: index,
+                    plan: plan.elements.map((decision) => decision.action)
+                }
+            };
+            const lastIndex = Math.max(
+                -1,
+                ...prepared.rows.map((row) => row.trial_index ?? -1),
+                prepared.progress?.trial?.index ?? -1
+            );
+            return lastIndex + 1;
+        }
+
+        /** What the participant calls a module element, for the staff resume screen. */
+        function elementLabel(element) {
+            if (element.type !== 'task') return element.config?.text === 'end_message' ? 'the end screen' : 'an instruction screen';
+            const contract = getTask(element.name).resume;
+            const game = typeof contract?.game === 'function' ? contract.game(element.config ?? {}) : contract?.game;
+            return `the ${game || element.name}`;
+        }
+
+        /** What tapping Resume now would do, in staff terms. */
+        function describeResume(elements, plan) {
+            const index = plan.interrupted;
+            // Ratings run only about a task that ran to its end (decision 5).
+            const willRun = (i) => {
+                if (plan.elements[i].action !== 'run') return false;
+                const rated = ratedElementOf(elements, i);
+                if (rated === null) return true;
+                const decision = plan.elements[rated];
+                return decision.action === 'done' ? decision.outcome === OUTCOME.COMPLETED : decision.action !== 'skip';
+            };
+            const next = plan.elements.findIndex((decision, i) => i > (index ?? -1) && willRun(i));
+            const thenWhat = next >= 0 ? `the session goes on with ${elementLabel(elements[next])}` : 'the session ends';
+            if (index === null) return `Tap Resume: ${thenWhat}.`;
+            const decision = plan.elements[index];
+            const label = elementLabel(elements[index]);
+            if (decision.action === 'restart') return `Tap Resume: ${label} starts again from its first page.`;
+            if (decision.action === 'skip') return `Tap Resume: the rest of ${label} is skipped, and ${thenWhat}.`;
+            if (decision.from?.block) return `Tap Resume: ${label} carries on from block ${decision.from.block}.`;
+            const step = decision.from?.next_item !== undefined ? 'question' : 'trial';
+            return `Tap Resume: ${label} carries on from the next ${step}.`;
+        }
+
+        /**
+         * Offers to resume a sitting interrupted on this tablet (plan, C6). Resolves with
+         * what runExperiment needs to carry it on, or 'closed' once staff closed it. The
+         * 30 s rule is measured to the tap on Resume (decision 3), so the screen counts down.
+         */
+        async function offerResume(found) {
+            const prepared = await prepareResume(found.sitting.record_id);
+            const overlay = document.getElementById('resume-overlay');
+            const message = document.getElementById('resume-message');
+            const countdown = document.getElementById('resume-countdown');
+            const resumeButton = document.getElementById('resume-continue');
+            const closeButton = document.getElementById('resume-close');
+            overlay.style.display = 'flex';
+            if (!prepared.ok) {
+                message.textContent = prepared.reason === 'expired'
+                    ? 'It was interrupted too long ago to be resumed. Its data has been kept and is being sent.'
+                    : 'It cannot be resumed on this tablet: its last save is not stored here. Its data has been kept and is being sent.';
+                countdown.textContent = 'Return to the setup page and tell the study team.';
+                resumeButton.hidden = true;
+                closeButton.textContent = 'Back to setup';
+                await new Promise((resolve) => closeButton.addEventListener('click', resolve, { once: true }));
+                return 'closed';
+            }
+            const elements = getModule(moduleName).elements;
+            const contractOf = (element) => (element.type === 'task' ? getTask(element.name).resume ?? null : null);
+            const planAt = (now) => planResume({
+                elements,
+                contractOf,
+                rows: prepared.rows,
+                progress: prepared.progress,
+                gapMs: now - prepared.last_alive
+            });
+            const sessionLabel = sessionNumber ? `, session ${sessionNumber}` : '';
+            const render = () => {
+                const now = Date.now();
+                const plan = planAt(now);
+                const seconds = Math.max(0, Math.round((now - prepared.last_alive) / 1000));
+                const index = plan.interrupted;
+                const during = index !== null ? ` during ${elementLabel(elements[index])}` : '';
+                message.textContent = `Session for ${prepared.sitting.participant_id}, `
+                    + `${getModule(moduleName).name.split(':')[0]}${sessionLabel}, interrupted ${seconds} s ago${during}. `
+                    + describeResume(elements, plan);
+                // A single-block task carries on only if resumed within 30 s.
+                const decision = index !== null ? plan.elements[index] : null;
+                const unit = index !== null ? contractOf(elements[index])?.unit : null;
+                const left = Math.ceil((30000 - (now - prepared.last_alive)) / 1000);
+                if (unit === 'single' && decision?.action === 'continue') {
+                    countdown.dataset.tone = 'problem';
+                    countdown.textContent = `Resume within ${left} s to carry on with this part; after that it will be skipped.`;
+                } else {
+                    countdown.dataset.tone = '';
+                    countdown.textContent = '';
+                }
+            };
+            render();
+            const ticker = setInterval(render, 500);
+            let closeArmed = false;
+            const choice = await new Promise((resolve) => {
+                resumeButton.addEventListener('click', () => resolve('resume'), { once: true });
+                closeButton.addEventListener('click', function onClose() {
+                    // Closing ends the module for this participant: confirmed by a second tap.
+                    if (!closeArmed) {
+                        closeArmed = true;
+                        closeButton.textContent = 'Tap again to close: the rest of this module will not be run';
+                        return;
+                    }
+                    closeButton.removeEventListener('click', onClose);
+                    resolve('close');
+                });
+            });
+            const tappedAt = Date.now();
+            clearInterval(ticker);
+            if (choice === 'close') {
+                message.textContent = 'Closing the session and sending its data…';
+                countdown.textContent = '';
+                resumeButton.hidden = true;
+                closeButton.hidden = true;
+                await closeInterruptedSitting(prepared.sitting.record_id);
+                return 'closed';
+            }
+            overlay.style.display = 'none';
+            return { prepared, plan: planAt(tappedAt), gapMs: tappedAt - prepared.last_alive };
         }
 
         // Marks the one reload the start gate makes to run a session from the copy alone.
@@ -597,7 +836,10 @@
                     retry.hidden = true;
                     progress.hidden = true;
                     message.textContent = 'Checking that everything this session needs is stored on this tablet…';
-                    const result = await prepareOfflineCopy();
+                    // A session interrupted on this tablet resumes on the version it started
+                    // with, so a waiting version does not take over meanwhile (plan, C6).
+                    const keepCurrentVersion = (await listResumableSittings().catch(() => [])).length > 0;
+                    const result = await prepareOfflineCopy({ keepCurrentVersion });
                     if (result.state === 'ready' && result.status.version !== loadedFrom) {
                         // The copy is complete now, but this page loaded some of its scripts
                         // from the network (a first install, or a copy still being filled),
@@ -717,9 +959,35 @@
                 registerOfflineCopy().catch((error) => console.warn('Offline copy not registered:', error));
             }
 
+            // A sitting for this participant, session and module that was interrupted on this
+            // tablet is offered for resuming rather than started again: starting again would
+            // repeat trials already done (plan, C6).
+            let resume = null;
+            if (moduleName && deviceStatus.approved && !isDemoParticipant && !isCollectionSuppressed()
+                    && isModuleResumable(moduleName)) {
+                let found = [];
+                try {
+                    found = await listResumableSittings({
+                        participant_id: window.participantID,
+                        session: window.session,
+                        module: window.module
+                    });
+                } catch (error) {
+                    console.warn('Could not check for an interrupted session:', error);
+                }
+                if (found.length > 0) {
+                    const offered = await offerResume(found[0]);
+                    if (offered === 'closed') {
+                        window.location.href = 'index.html';
+                        return;
+                    }
+                    resume = offered;
+                }
+            }
+
             let pendingCount = 0;
             try {
-                pendingCount = await getPendingCount();
+                pendingCount = resume ? 0 : await getPendingCount();
             } catch (error) {
                 console.warn('Could not check for unsent data:', error);
             }
@@ -731,7 +999,7 @@
                 await acknowledge('pending-data-overlay', 'pending-data-continue');
             }
 
-            runExperiment();
+            runExperiment(resume);
         }
 
         // Start the experiment when the page loads

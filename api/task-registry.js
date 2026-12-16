@@ -2,7 +2,8 @@
 // This module defines a registry for tasks in the API, allowing for easy management and execution of tasks.
 
 import { computeRelativeCardChoosingBonus, createCardChoosingTimeline, createPostLearningTestTimeline } from '@tasks/card-choosing/index.js';
-import { createGoNoGoTimeline, computeRelativeGoNoGoBonus } from '@tasks/go-no-go/index.js';
+import { createGoNoGoTimeline, computeRelativeGoNoGoBonus, GO_NO_GO_RESUME, goNoGoLongHide } from '@tasks/go-no-go/index.js';
+import { planGoNoGoResume } from '@tasks/go-no-go/resume.js';
 import { createDelayDiscountingTimeline } from '@tasks/delay-discounting/index.js';
 import { createMaxPressTimeline } from '@tasks/max-press-test/task.js';
 import {
@@ -30,7 +31,9 @@ import {
   createDynamometerPITTimeline
 } from '@tasks/piggy-banks-dynamometer/index.js';
 import { computeRelativePiggyTasksBonus as computeDynBonus } from '@tasks/piggy-banks/utils.js';
-import { createReversalTimeline, computeRelativeReversalBonus } from '@tasks/reversal/index.js';
+import { createReversalTimeline, computeRelativeReversalBonus, reversalResumeReminder } from '@tasks/reversal/index.js';
+import { planReversalResume } from '@tasks/reversal/resume.js';
+import { planAcceptabilityResume } from '@tasks/acceptability-judgment/resume.js';
 import { createAcceptabilityTimeline } from '@tasks/acceptability-judgment/index.js';
 import { createSelfReportTimeline } from '@tasks/self-report/index.js';
 
@@ -208,6 +211,15 @@ export const TaskRegistry = {
     name: 'Go/No-Go with valenced faces',
     description: 'Orthogonalised go/no-go learning task: 2 (win/avoid loss) x 2 (go/no-go) x 2 (positive/negative face affect)',
     createTimeline: createGoNoGoTimeline,
+    // Resuming after an interruption (core/utils/resume-plan.js): two blocks, each a fresh
+    // start. Timed, so a long hide counts as an interruption too.
+    resume: {
+      unit: 'block',
+      plan: planGoNoGoResume,
+      ...GO_NO_GO_RESUME,
+      timed: true,
+      onLongHide: goNoGoLongHide
+    },
     computeBonus: computeRelativeGoNoGoBonus,
     defaultConfig: {
       task_name: "go_no_go",
@@ -267,6 +279,13 @@ export const TaskRegistry = {
     name: 'reversal',
     description: 'A task measuring probabilistic instrumental reversal learning, using a two squirrel cover story.',
     createTimeline: createReversalTimeline,
+    // Resuming after an interruption (core/utils/resume-plan.js): one continuous task.
+    resume: {
+      unit: 'single',
+      plan: planReversalResume,
+      game: 'squirrel game',
+      reminder: reversalResumeReminder
+    },
     computeBonus: computeRelativeReversalBonus,
     defaultConfig: {
       task_name: "reversal",
@@ -479,6 +498,12 @@ export const TaskRegistry = {
     name: 'Acceptability Judgment',
     description: 'Measure participant acceptability of a preceding task',
     createTimeline: createAcceptabilityTimeline,
+    // Resuming after an interruption (core/utils/resume-plan.js): a few items in a row.
+    resume: {
+      unit: 'single',
+      plan: planAcceptabilityResume,
+      game: (config) => `questions about the ${config.game_description}`
+    },
     computeBonus: () => 0, // No bonus computation for this task
     defaultConfig: {
       task_name: "task",

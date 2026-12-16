@@ -267,6 +267,11 @@ async function enqueueRecord(record_id, payload, { completed = false, expectedVe
  * flight. The comparison and the delete share one transaction, so a newer snapshot can never
  * be dropped by an older request's success. This is the only concurrency guard the outbox
  * needs, because flushQueue() is the only sender.
+ *
+ * The same transaction keeps the sent payload with the record's accepted note, so what
+ * REDCap last received can be rebuilt from (readAcceptedRecord) until the note is forgotten
+ * with its sitting. Without it, a snapshot queued as a page closed and sent by the next page
+ * leaves nothing to resume the sitting from (plan, phase C).
  * @param {{record_id: string, version: number}} entry
  * @returns {Promise<void>}
  */
@@ -274,12 +279,17 @@ async function dequeueIfUnchanged(entry) {
     try {
         const db = await openDB();
         await new Promise((resolve, reject) => {
-            const tx = db.transaction(STORE_NAME, 'readwrite');
+            const tx = db.transaction([STORE_NAME, METADATA_STORE_NAME], 'readwrite');
             const store = tx.objectStore(STORE_NAME);
+            const metadataStore = tx.objectStore(METADATA_STORE_NAME);
             const request = store.get(entry.record_id);
-            request.onsuccess = () => {
-                if (request.result?.version === entry.version) {
-                    store.delete(entry.record_id);
+            const acceptedRequest = metadataStore.get(ACCEPTED_KEY_PREFIX + entry.record_id);
+            acceptedRequest.onsuccess = () => {
+                if (request.result?.version !== entry.version) return;
+                store.delete(entry.record_id);
+                const accepted = acceptedRequest.result;
+                if (accepted?.version === entry.version) {
+                    metadataStore.put({ ...accepted, sent_payload: request.result.payload });
                 }
             };
             request.onerror = () => reject(request.error);
@@ -388,14 +398,15 @@ async function readQueuedRecord(record_id) {
 
 /**
  * The newest snapshot this outbox accepted for a record, whether it is still queued or
- * already sent: its version and whether it requested the completion email. Null if no
- * snapshot was ever stored for the record (or the note was purged with its sitting).
+ * already sent: its version, whether it requested the completion email, and, once it has
+ * been sent, its payload (null while it is queued, and for notes written before 1.2). Null
+ * if no snapshot was ever stored for the record (or the note was purged with its sitting).
  *
  * Rebuilding a record from elsewhere (sitting-journal.js) needs this: a sent snapshot is
  * no longer in the queue, and a rebuild that replaced it in REDCap with less must never
  * be sent.
  * @param {string} record_id
- * @returns {Promise<{version: number, completed: boolean}|null>}
+ * @returns {Promise<{version: number, completed: boolean, sent_payload: string|null}|null>}
  * @throws If the outbox cannot be read, so "never stored" is never mistaken for "sent".
  */
 async function readAcceptedRecord(record_id) {
@@ -407,7 +418,11 @@ async function readAcceptedRecord(record_id) {
         request.onsuccess = () => resolve(request.result || null);
         request.onerror = () => reject(request.error);
     });
-    return accepted && { version: accepted.version, completed: Boolean(accepted.completed) };
+    return accepted && {
+        version: accepted.version,
+        completed: Boolean(accepted.completed),
+        sent_payload: accepted.sent_payload ?? null
+    };
 }
 
 /**

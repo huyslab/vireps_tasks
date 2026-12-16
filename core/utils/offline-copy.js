@@ -179,10 +179,13 @@ export async function versionPageLoadedFrom() {
  *   { state: 'failed', reason, failed } - not complete; the caller offers a retry.
  *   { state: 'unsupported' }        - no service worker on this page (see above).
  *
- * @param {{checkForUpdate?: boolean}} options - checkForUpdate asks the server for a newer
- *   version first. The launcher does; the experiment page's start gate does not.
+ * @param {{checkForUpdate?: boolean, keepCurrentVersion?: boolean}} options - checkForUpdate
+ *   asks the server for a newer version first. The launcher does; the experiment page's
+ *   start gate does not. keepCurrentVersion ignores a version waiting to take over and
+ *   readies the active one: a session interrupted on this tablet must resume on the
+ *   version it started with (plan, phase C).
  */
-export async function prepareOfflineCopy({ checkForUpdate = false } = {}) {
+export async function prepareOfflineCopy({ checkForUpdate = false, keepCurrentVersion = false } = {}) {
     if (!isOfflineCopySupported()) return { state: 'unsupported' };
 
     let lastFailure = null;
@@ -213,7 +216,7 @@ export async function prepareOfflineCopy({ checkForUpdate = false } = {}) {
         // A first install passes briefly through "waiting" on its way to active; only a
         // version waiting behind an active one is an update.
         if (registration.waiting && !registration.active) await untilActivated(registration.waiting);
-        if (registration.waiting && registration.active) return { state: 'update-ready' };
+        if (registration.waiting && registration.active && !keepCurrentVersion) return { state: 'update-ready' };
         if (!registration.active) {
             return {
                 state: 'failed',

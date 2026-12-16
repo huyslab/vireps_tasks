@@ -262,7 +262,7 @@ function failLauncherReads(context, { flag, store, method }) {
 }
 
 test.describe('recovery never replaces what REDCap holds', () => {
-    test('a final snapshot already sent is not replaced when its journal copy failed to save', async ({ context, page }) => {
+    test('a final snapshot already sent is the base when its journal copy failed to save', async ({ context, page }) => {
         const relay = await openHarness(context, page);
         relay.failing = false;
         await failJournalSnapshotWrites(page);
@@ -272,6 +272,49 @@ test.describe('recovery never replaces what REDCap holds', () => {
         await expect.poll(() => relay.received.length).toBe(1);
         await expect.poll(async () => (await queuedRecords(page)).length).toBe(0);
         expect((await readJournal(page, recordId)).sitting.status).toBe('open');
+
+        // The outbox kept what it sent, so recovery rebuilds from exactly that, and adds
+        // the one row recorded after it (the end call's own).
+        await page.goto('/index.html');
+        await expect.poll(async () => (await readJournal(page, recordId)).sitting?.status).toBe('completed');
+        await expect.poll(() => relay.received.length).toBe(2);
+        // The launcher recounts every 15 s, and at once when the browser is back online.
+        await page.evaluate(() => window.dispatchEvent(new Event('online')));
+        await expect(page.locator('#unsentDataStatus')).toContainText('None');
+        const [sent, recovered] = relay.received.map(trialsOf);
+        expect(recovered.rows.slice(0, sent.rows.length)).toEqual(sent.rows);
+        expect(recovered.rows.map((row) => row.trial_index)).toEqual([0, 1, 2, 3]);
+        expect(recovered.rows.every((row) => row.marked === true)).toBe(true);
+        expect(recovered.recovery).toMatchObject({ trials_after_last_snapshot: 1 });
+        expect(relay.received[1].module_completed).toBe(true);
+    });
+
+    test('a sent snapshot whose payload the outbox did not keep (1.1.0) is not replaced', async ({ context, page }) => {
+        const relay = await openHarness(context, page);
+        relay.failing = false;
+        await failJournalSnapshotWrites(page);
+        const recordId = await runSitting(page, ['trial', 'mark', 'end']);
+        await expect.poll(() => relay.received.length).toBe(1);
+        await expect.poll(async () => (await queuedRecords(page)).length).toBe(0);
+        // As 1.1.0 left it: a note of the accepted version, without the payload.
+        await page.evaluate(async (id) => {
+            const db = await new Promise((resolve, reject) => {
+                const request = indexedDB.open('redcap_pending_queue');
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error);
+            });
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction('metadata', 'readwrite');
+                const store = tx.objectStore('metadata');
+                store.get(`accepted:${id}`).onsuccess = (event) => {
+                    const { sent_payload, ...note } = event.target.result;
+                    store.put(note);
+                };
+                tx.oncomplete = resolve;
+                tx.onerror = () => reject(tx.error);
+            });
+            db.close();
+        }, recordId);
 
         await page.goto('/index.html');
         await expect.poll(async () => (await readJournal(page, recordId)).sitting?.status).toBe('completed');

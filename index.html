@@ -183,6 +183,30 @@
             transition: width 0.2s linear;
         }
 
+        .interrupted-session {
+            margin-bottom: 24px;
+            padding: 16px;
+            border: 2px solid var(--rlm-negative);
+            border-radius: var(--rlm-radius-sm);
+            text-align: left;
+        }
+
+        .interrupted-session h2 {
+            font-size: 18px;
+            margin: 0 0 8px;
+        }
+
+        .interrupted-session .actions {
+            display: flex;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-top: 12px;
+        }
+
+        .interrupted-session .actions button {
+            margin-top: 0;
+        }
+
         .secondary-button {
             margin-top: 10px;
             background: var(--rlm-surface);
@@ -202,6 +226,17 @@
     <div class="container">
         <h1 class="title">Experiment setup</h1>
         <p class="subtitle">For the experimenter to complete before handing the device to the participant.</p>
+
+        <!-- A session interrupted on this device (plan, phase C): resumed or closed before
+             another starts. -->
+        <section class="interrupted-session" id="interruptedSession" hidden aria-labelledby="interruptedTitle">
+            <h2 id="interruptedTitle">Interrupted session</h2>
+            <p id="interruptedMessage"></p>
+            <div class="actions">
+                <button type="button" class="secondary-button" id="interruptedResume">Resume</button>
+                <button type="button" class="secondary-button" id="interruptedClose">Close it</button>
+            </div>
+        </section>
 
         <form id="startForm">
             <div class="form-group">
@@ -278,7 +313,11 @@
     <script type="module">
         // Reopening setup must retry earlier uploads without launching a new module.
         import { deviceAllowsUploads, readPendingCount } from './core/utils/data-queue.js';
-        import { recoverInterruptedSittings } from './core/utils/sitting-journal.js';
+        import {
+            closeInterruptedSitting,
+            listResumableSittings,
+            recoverInterruptedSittings
+        } from './core/utils/sitting-journal.js';
         import { normalizeParticipantCode, participantCodeValidationError } from './core/utils/participant-code.js';
         import { prepareCompletionReceipt } from './core/utils/completion-receipt.js';
         import { ensureSingleTab } from './core/utils/single-tab.js';
@@ -328,8 +367,14 @@
             offlineCheckRunning = true;
             offlineCopyRetry.hidden = true;
             showOfflineCopy('Checking for updates…');
+            // A session interrupted on this tablet resumes on the version it started with,
+            // so no update takes over until it is resumed or closed (sw.js defers them).
+            const keepCurrentVersion = (await listResumableSittings().catch(() => [])).length > 0;
+            const heldBack = keepCurrentVersion
+                ? ' A newer version, if there is one, will be installed once the interrupted session is resumed or closed.'
+                : '';
             try {
-                const result = await prepareOfflineCopy({ checkForUpdate: true });
+                const result = await prepareOfflineCopy({ checkForUpdate: true, keepCurrentVersion });
                 offlineCopyFailed = result.state === 'failed';
                 if (result.state === 'update-ready') {
                     if (formTouched) {
@@ -342,7 +387,7 @@
                     return;
                 }
                 if (result.state === 'ready') {
-                    showOfflineCopy(`Ready to run without internet (version ${result.status.appVersion}, ${result.status.version}).`, 'ok');
+                    showOfflineCopy(`Ready to run without internet (version ${result.status.appVersion}, ${result.status.version}).${heldBack}`, 'ok');
                 } else if (result.state === 'failed') {
                     const files = result.failed?.length
                         ? ` For example: ${result.failed.slice(0, 3).map((failure) => failure.path).join(', ')}.`
@@ -408,7 +453,68 @@
         async function refreshUnsentData() {
             if (!interruptedChecked) await checkInterruptedSittings();
             await showUnsentData();
+            await showInterruptedSession();
         }
+
+        // --- An interrupted session: resume it or close it -----------------------------
+        const interruptedSection = document.getElementById('interruptedSession');
+        const interruptedMessage = document.getElementById('interruptedMessage');
+        const interruptedClose = document.getElementById('interruptedClose');
+        let interrupted = null;
+        let closeArmed = false;
+
+        function moduleLabel(value) {
+            const option = document.querySelector(`#module option[value="${CSS.escape(value)}"]`);
+            return option ? option.textContent.split('—')[0].trim() : value;
+        }
+
+        function minutesAgo(time) {
+            const minutes = Math.round((Date.now() - time) / 60000);
+            return minutes < 1 ? 'less than a minute ago' : `${minutes} min ago`;
+        }
+
+        async function showInterruptedSession() {
+            let found = [];
+            try {
+                found = await listResumableSittings();
+            } catch (error) {
+                console.warn('Could not check for an interrupted session:', error);
+            }
+            const latest = found[0] ?? null;
+            if (latest?.sitting.record_id !== interrupted?.sitting.record_id) {
+                closeArmed = false;
+                interruptedClose.textContent = 'Close it';
+            }
+            interrupted = latest;
+            interruptedSection.hidden = !interrupted;
+            if (!interrupted) return;
+            const { sitting, last_alive } = interrupted;
+            const session = new URLSearchParams(sitting.launch_query || '').get('session_number');
+            interruptedMessage.textContent = `${sitting.participant_id}, ${moduleLabel(sitting.module)}`
+                + `${session ? `, session ${session}` : ''}: interrupted ${minutesAgo(last_alive)}. `
+                + 'Resume it, or close it before starting another session.';
+        }
+
+        document.getElementById('interruptedResume').addEventListener('click', async () => {
+            if (!interrupted || !(await activeTab)) return;
+            // The experiment page offers the resume itself, and times the 30 s rule from
+            // the tap there. No new version takes over: the sitting carries on as it began.
+            window.location.href = `experiment.html?${interrupted.sitting.launch_query}`;
+        });
+
+        interruptedClose.addEventListener('click', async () => {
+            if (!interrupted || !(await activeTab)) return;
+            // Closing ends the module for that participant: confirmed by a second tap.
+            if (!closeArmed) {
+                closeArmed = true;
+                interruptedClose.textContent = 'Tap again to close: the rest of that module will not be run';
+                return;
+            }
+            interruptedClose.disabled = true;
+            await closeInterruptedSitting(interrupted.sitting.record_id);
+            interruptedClose.disabled = false;
+            await refreshUnsentData();
+        });
 
         offlineCopyRetry.addEventListener('click', checkOfflineCopy);
         window.addEventListener('online', () => {
@@ -456,6 +562,22 @@
                 errorMessage.textContent = 'Please select a module';
                 errorMessage.style.display = 'block';
                 return;
+            }
+
+            // Starting someone else while a session is interrupted would leave it neither
+            // resumed nor closed. The same participant, session and module is let through:
+            // the experiment page offers to resume it.
+            await showInterruptedSession();
+            if (interrupted) {
+                const launch = new URLSearchParams(interrupted.sitting.launch_query || '');
+                const same = launch.get('participant_id') === participantId
+                    && launch.get('session_number') === sessionNumber
+                    && launch.get('module') === moduleName;
+                if (!same) {
+                    errorMessage.textContent = 'A session on this device was interrupted. Resume it or close it (above) before starting another.';
+                    errorMessage.style.display = 'block';
+                    return;
+                }
             }
 
             const parameters = new URLSearchParams({
