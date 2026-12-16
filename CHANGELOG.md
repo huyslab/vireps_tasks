@@ -1,3 +1,15 @@
+# [1.2.0](https://github.com/huyslab/vireps_tasks/compare/v1.1.0...v1.2.0) (2026-12-16)
+
+
+### Bug Fixes
+
+* address phase C review ([251dd39](https://github.com/huyslab/vireps_tasks/commit/251dd398175cf6d359e3006c23ffac27e46d54c5))
+
+
+### Features
+
+* resume an interrupted Module 1 session (connectivity plan, phase C) ([bfc46b7](https://github.com/huyslab/vireps_tasks/commit/bfc46b71dfc6f2226259b8c4caf11da6a8db6329))
+
 # [1.1.0](https://github.com/huyslab/vireps_tasks/compare/v1.0.0...v1.1.0) (2026-12-14)
 
 
