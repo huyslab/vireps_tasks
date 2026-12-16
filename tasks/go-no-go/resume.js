@@ -16,11 +16,11 @@ export const GO_NO_GO_PREPARATION = new Set([
     'go_no_go_instruction_quiz_review'
 ]);
 
-export function planGoNoGoResume({ rows, inProgress, unit }) {
+export function planGoNoGoResume({ rows, inProgress, skipped }) {
     return blockUnitPlan({
         rows,
         inProgress,
-        unit,
+        skipped,
         blockCount: GO_NO_GO_BLOCK_COUNT,
         blockOf: (row) => (row.trialphase === 'go_no_go' && Number.isInteger(row.block) ? row.block : null),
         isPreparation: (row) => GO_NO_GO_PREPARATION.has(row.trialphase)

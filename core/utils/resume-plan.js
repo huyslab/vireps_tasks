@@ -130,25 +130,29 @@ export function singleUnitPlan({ rows, inProgress, skipped = [], gapMs, isMain, 
 /**
  * The rule for a multi-block task: carry on at the start of the block after the last one
  * begun, whatever the gap. A task interrupted in practice or a quiz carries on at its first
- * block; one interrupted on instruction pages starts again. Practice has begun once a
- * practice or quiz trial has started (a row, or the trial cut off), not when the pages
- * leading up to it did.
+ * block; one interrupted on instruction pages starts again.
+ *
+ * A block has begun once its first main trial has started, and practice once a practice or
+ * quiz trial has: a row, the trial cut off now, or one cut off in an earlier segment. The
+ * screens before them (the instruction pages, a block's reminder or prompts) show none of
+ * the block's stimuli, so an interruption on them leaves the block to come.
  * @param {Object} input
+ * @param {Array<Object>} [input.skipped] - Trials earlier segments skipped as cut off.
  * @param {number} input.blockCount
  * @param {(row: Object) => number|null} input.blockOf - The main-task block of a row, or null.
  * @param {(row: Object) => boolean} input.isPreparation - Practice and quiz rows.
  */
-export function blockUnitPlan({ rows, inProgress, unit, blockCount, blockOf, isPreparation }) {
-    const seen = inProgress ? [...rows, inProgress] : rows;
+export function blockUnitPlan({ rows, inProgress, skipped = [], blockCount, blockOf, isPreparation }) {
+    const counts = (row) => Number.isInteger(blockOf(row)) || isPreparation(row);
+    const cutOff = inProgress && counts(inProgress) ? inProgress : null;
+    const seen = [...rows, ...skipped, ...(cutOff ? [cutOff] : [])];
+    const carryOn = (from) => ({ action: 'continue', from, ...(cutOff ? { cutOff } : {}) });
     const begun = seen.map(blockOf).filter(Number.isInteger);
-    if (Number.isInteger(unit?.block)) begun.push(unit.block);
     if (begun.length > 0) {
         const next = Math.max(...begun) + 1;
-        return next > blockCount
-            ? { action: 'skip', reason: 'last_block_interrupted' }
-            : { action: 'continue', from: { block: next } };
+        return next > blockCount ? { action: 'skip', reason: 'last_block_interrupted' } : carryOn({ block: next });
     }
-    if (seen.some(isPreparation)) return { action: 'continue', from: { block: 1 } };
+    if (seen.some(isPreparation)) return carryOn({ block: 1 });
     return { action: 'restart' };
 }
 

@@ -429,8 +429,10 @@ task has a resume contract (`isModuleResumable`). Where the build departs from C
   `addProperties` would have done in memory. No Module 1 task needed `restoreState`.
 - **Practice and quizzes (decision 1).** The people game's practice and quiz never run
   again: a resumed people game goes to its next main block behind the reminder screen.
-  Practice counts as begun once a practice or quiz trial has started. Interrupted on the
-  instruction pages before that, the game starts again from its first page.
+  Practice counts as begun once a practice or quiz trial has started, and a block once its
+  first trial has, even if that trial was cut off in an earlier segment. Interrupted on the
+  instruction pages before practice, the game starts again from its first page.
+  Interrupted on a block's reminder or prompts, before its first trial, that block runs.
 - **Screen lock (decision 4).** In Module 1 only the people game is timed.
   - A timed task pauses the moment the page hides: the trial running then finishes, and
     nothing more starts, so no block moves on or ends unseen. Back within 30 s, it carries
@@ -439,7 +441,8 @@ task has a resume contract (`isModuleResumable`). Where the build departs from C
     task goes on. Inside block 1, the rest of the block is skipped and block 2 starts
     behind the reminder. Inside block 2, the task ends there and its ratings are skipped.
     During practice that has begun, practice ends and block 1 starts behind the reminder.
-  - On instruction pages, and in untimed tasks, a long hide is only logged.
+  - On instruction pages, on a block's reminder or prompts before its first trial, and in
+    untimed tasks, a long hide is only logged.
 - **Resume flow (C6).**
   - The launcher shows an interrupted session with **Resume** and **Close it**, and
     refuses to start a different participant, session or module until it is dealt with.
@@ -451,13 +454,18 @@ task has a resume contract (`isModuleResumable`). Where the build departs from C
     abandoned.
   - A sitting can be resumed for 12 hours after its last sign of life
     (`RESUME_WINDOW_MS`). After that the next recovery sends it and closes it.
+  - A sitting whose final snapshot the outbox accepted is finished, even if the journal's
+    record of that failed to save. It is never offered for resuming, and recovery sends
+    what came after that snapshot and closes it as completed.
   - Not built: refusing a second start of a participant, session and module whose
     sitting was closed.
   - Until it is resumed or closed, an interrupted sitting stays open. Recovery still
     queues what it recorded, so its data goes to REDCap either way.
   - **Version.** A sitting resumes on the version it started with.
     - While one can be resumed, no update installs: `sw.js` reads the journal and defers
-      it, and the launcher says so.
+      it, and the launcher says so. `sw.js` uses the journal's rule for what can be
+      resumed (open, resumable, alive within 12 hours, not finished), so a sitting the
+      launcher no longer shows never holds an update back.
     - An update whose download finished after a session started is refused too.
       Otherwise the browser would activate it by itself once that session's page was
       killed.
@@ -484,11 +492,16 @@ task has a resume contract (`isModuleResumable`). Where the build departs from C
     two;
   - the people game interrupted on its instruction pages starts again, practice included;
   - a long hide skips the rest of the people-game block it happened in, and only that
-    block, even when it came during the block's last trial;
+    block, even when it came during the block's last trial or on the next block's
+    reminder;
+  - a people game whose practice had begun goes on to block 1 after a second
+    interruption;
   - the launcher's Resume and Close it.
 
   `data-offline-copy.spec.js` checks that no update installs while a sitting can be
-  resumed, and that one finishing its download during a session is refused.
+  resumed, that one past its 12 hours holds none back, and that an update finishing its
+  download during a session is refused. `data-sitting-journal.spec.js` checks that a
+  finished module whose journal copy failed to save is closed, not offered for resuming.
 
   Each checks that there is one record, no trial is repeated, indices are distinct and
   `segment` is set.

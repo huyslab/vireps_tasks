@@ -396,26 +396,34 @@ async function rebuildSitting(sitting) {
     return { behind: false, base, laterTrials, laterInteractions, accepted, heartbeat, lastAlive, completed };
 }
 
-/** Whether an interrupted sitting can still be resumed. */
-function isResumable(sitting, lastAlive, now = Date.now()) {
-    return sitting.resumable === true && now - lastAlive < RESUME_WINDOW_MS;
+/**
+ * Whether an interrupted sitting can still be resumed: marked resumable when it began, alive
+ * within RESUME_WINDOW_MS, and with its module not finished. A module finishes when the
+ * outbox accepts its final snapshot (`completed` in its note), even if the journal's own
+ * record of that failed to save. sw.js applies the same rule.
+ */
+function isResumable(sitting, lastAlive, completed, now = Date.now()) {
+    return sitting.resumable === true && !completed && now - lastAlive < RESUME_WINDOW_MS;
 }
 
 /**
  * Queues a sitting whose page closed before its module ended, rebuilt by rebuildSitting.
  * A sitting that can still be resumed stays open, and the journal's snapshot moves up to
- * what was queued; any other is closed.
+ * what was queued; any other is closed, a finished module's as completed.
  * @param {Object} sitting
- * @param {{keepOpen?: boolean}} [options]
+ * @param {{keepOpen?: boolean}} [options] - keepOpen: the sitting may still be resumed. One
+ *   whose module the rebuild finds finished is closed all the same.
  * @returns {Promise<{record_id: string, outcome: string, trials?: number}>} outcome
  *   'deferred' leaves the sitting open for the next try; 'kept-open' (queued, or nothing
  *   new) leaves it open to resume; every other outcome closes it.
  * @throws If the outbox or the journal cannot be read; the sitting stays open.
  */
-async function recoverSitting(sitting, { keepOpen = false } = {}) {
+async function recoverSitting(sitting, { keepOpen: mayResume = false } = {}) {
     const { record_id } = sitting;
     const rebuilt = await rebuildSitting(sitting);
     const closedStatus = rebuilt.completed ? 'completed' : 'abandoned';
+    // Nothing is left to resume of a module whose final snapshot the outbox accepted.
+    const keepOpen = mayResume && !rebuilt.completed;
     if (rebuilt.behind) {
         await closeSitting(sitting, closedStatus, rebuilt.lastAlive);
         return { record_id, outcome: 'journal-behind-outbox' };
@@ -547,7 +555,8 @@ async function recoverAll() {
     const outcomes = [];
     for (const sitting of interrupted) {
         try {
-            const keepOpen = isResumable(sitting, lastAlive.get(sitting.record_id));
+            // Whether its module finished is known only once it is rebuilt, which closes it.
+            const keepOpen = isResumable(sitting, lastAlive.get(sitting.record_id), false);
             outcomes.push(await recoverSitting(sitting, { keepOpen }));
         } catch (error) {
             console.error(`sitting-journal: could not recover ${sitting.record_id}:`, error);
@@ -574,7 +583,8 @@ async function listResumableSittings(match = null) {
         if (match && ['participant_id', 'session', 'module'].some((key) => sitting[key] !== match[key])) continue;
         const heartbeat = await readOne(HEARTBEATS, sitting.record_id);
         const last_alive = heartbeat?.last_alive ?? sitting.opened_at;
-        if (!isResumable(sitting, last_alive)) continue;
+        const accepted = await readAcceptedRecord(sitting.record_id);
+        if (!isResumable(sitting, last_alive, accepted?.completed)) continue;
         found.push({ sitting, last_alive, progress: heartbeat?.progress ?? null });
     }
     return found.sort((a, b) => b.last_alive - a.last_alive);
@@ -597,7 +607,10 @@ async function prepareResume(record_id) {
         await closeSitting(sitting, rebuilt.completed ? 'completed' : 'abandoned', rebuilt.lastAlive);
         return { ok: false, reason: 'journal-behind-outbox' };
     }
-    if (!isResumable(sitting, rebuilt.lastAlive)) return { ok: false, reason: 'expired' };
+    // Recovery above closes a finished module's sitting once it has queued what it recorded,
+    // so this one is still being queued.
+    if (rebuilt.completed) return { ok: false, reason: 'completed' };
+    if (!isResumable(sitting, rebuilt.lastAlive, false)) return { ok: false, reason: 'expired' };
     return {
         ok: true,
         sitting,

@@ -231,46 +231,67 @@ async function runFill() {
     broadcast({ type: 'fill-complete', totalFiles, totalBytes });
 }
 
-// The sitting journal (core/utils/sitting-journal.js): its database and the store of
-// sittings, read here only to see whether one can still be resumed.
+// Read here only to see whether a sitting can still be resumed, by the rule of
+// core/utils/sitting-journal.js (isResumable): the journal's sittings and heartbeats, and the
+// outbox's note of a record's newest snapshot (core/utils/data-queue.js).
 const JOURNAL_DB_NAME = 'vireps_sitting_journal';
-const JOURNAL_SITTINGS = 'sittings';
+const OUTBOX_DB_NAME = 'redcap_pending_queue';
+const RESUME_WINDOW_MS = 12 * 60 * 60 * 1000;
 
 /**
- * Whether the sitting journal holds a sitting that can still be resumed (plan, phase C):
- * open, and marked resumable when it began. Opening the journal never creates it, since the
- * page creates it with its stores. An unreadable journal holds nothing to resume from.
+ * Reads a store of a page's database: every record, or the one under `key`. Opening never
+ * creates the database, which the page creates with its stores. Resolves null if the
+ * database or store is missing or cannot be read.
  */
-function resumableSittingExists() {
+function readPageStore(dbName, storeName, key) {
     return new Promise((resolve) => {
         let request;
         try {
-            request = indexedDB.open(JOURNAL_DB_NAME);
+            request = indexedDB.open(dbName);
         } catch {
-            resolve(false);
+            resolve(null);
             return;
         }
-        // Upgrading from nothing: the journal does not exist yet. Aborting leaves it so.
+        // Upgrading from nothing: the database does not exist yet. Aborting leaves it so.
         request.onupgradeneeded = () => request.transaction.abort();
-        request.onerror = () => resolve(false);
+        request.onerror = () => resolve(null);
         request.onsuccess = () => {
             const db = request.result;
-            if (!db.objectStoreNames.contains(JOURNAL_SITTINGS)) {
+            if (!db.objectStoreNames.contains(storeName)) {
                 db.close();
-                resolve(false);
+                resolve(null);
                 return;
             }
-            const read = db.transaction(JOURNAL_SITTINGS, 'readonly').objectStore(JOURNAL_SITTINGS).getAll();
+            const store = db.transaction(storeName, 'readonly').objectStore(storeName);
+            const read = key === undefined ? store.getAll() : store.get(key);
             read.onsuccess = () => {
                 db.close();
-                resolve(read.result.some((sitting) => sitting.status === 'open' && sitting.resumable === true));
+                resolve(read.result ?? null);
             };
             read.onerror = () => {
                 db.close();
-                resolve(false);
+                resolve(null);
             };
         };
     });
+}
+
+/**
+ * Whether the sitting journal holds a sitting that can still be resumed (plan, phase C):
+ * open, marked resumable when it began, alive within the last 12 hours, and with its module
+ * not finished. An unreadable journal holds nothing to resume from.
+ */
+async function resumableSittingExists(now = Date.now()) {
+    const sittings = (await readPageStore(JOURNAL_DB_NAME, 'sittings')) ?? [];
+    for (const sitting of sittings) {
+        if (sitting.status !== 'open' || sitting.resumable !== true) continue;
+        const heartbeat = await readPageStore(JOURNAL_DB_NAME, 'heartbeats', sitting.record_id);
+        if (now - (heartbeat?.last_alive ?? sitting.opened_at) >= RESUME_WINDOW_MS) continue;
+        const accepted = await readPageStore(OUTBOX_DB_NAME, 'metadata', `accepted:${sitting.record_id}`);
+        if (accepted?.completed) continue;
+        return true;
+    }
+    return false;
 }
 
 /**

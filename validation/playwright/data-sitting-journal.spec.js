@@ -41,14 +41,22 @@ async function openHarness(context, page, { url = '/experiment.html?participant_
 /**
  * Runs a sitting in the harness page. `plan` lists steps: 'trial', 'mark' (adds a property
  * to every row, as tasks' addProperties counters do), 'checkpoint' (saveDataREDCap) and
- * 'end' (endExperiment). Resolves after the timeline, and the final save if any.
+ * 'end' (endExperiment). Resolves after the timeline, and the final save if any. With
+ * `resumable`, the sitting is opened as a module run that can be resumed (plan, phase C).
  * @returns {Promise<string>} The sitting's record_id.
  */
-async function runSitting(page, plan, participant = 'debug_journal') {
-    return page.evaluate(async ({ plan, participant, start }) => {
+async function runSitting(page, plan, participant = 'debug_journal', { resumable = false } = {}) {
+    return page.evaluate(async ({ plan, participant, start, resumable }) => {
         window.participantID = participant;
         window.session = 'wk0';
         window.module = 'module_1';
+        if (resumable) {
+            window.__moduleRunInfo = {
+                resumable: true,
+                fingerprints: {},
+                launchQuery: `participant_id=${participant}&session_number=1&module=module_1`
+            };
+        }
         jsPsych.getStartTime = () => new Date(start);
         const { enterExperiment } = await import('/core/utils/setup.js');
         const { saveDataREDCap, endExperiment, finalSave } = await import('/core/utils/data-handling.js');
@@ -62,7 +70,7 @@ async function runSitting(page, plan, participant = 'debug_journal') {
         await finalSave();
         const { createREDCapRecordId } = await import('/core/utils/participant-id.js');
         return createREDCapRecordId(window.participantID, window.module_start_time);
-    }, { plan, participant, start: START });
+    }, { plan, participant, start: START, resumable });
 }
 
 function readJournal(page, recordId) {
@@ -287,6 +295,31 @@ test.describe('recovery never replaces what REDCap holds', () => {
         expect(recovered.rows.every((row) => row.marked === true)).toBe(true);
         expect(recovered.recovery).toMatchObject({ trials_after_last_snapshot: 1 });
         expect(relay.received[1].module_completed).toBe(true);
+    });
+
+    test('a finished module whose journal copy failed to save is closed, never offered for resuming', async ({ context, page }) => {
+        const relay = await openHarness(context, page);
+        relay.failing = false;
+        await failJournalSnapshotWrites(page);
+        const recordId = await runSitting(page, ['trial', 'end'], 'debug_journal', { resumable: true });
+        await expect.poll(() => relay.received.length).toBe(1);
+        expect(relay.received[0].module_completed).toBe(true);
+        expect((await readJournal(page, recordId)).sitting).toMatchObject({ status: 'open', resumable: true });
+
+        // Before anything recovers it, nothing offers to resume it: the outbox holds its
+        // final snapshot.
+        const other = await context.newPage();
+        await other.goto('/experiment.html?participant_id=invalid');
+        expect(await other.evaluate(async () => (await import('/core/utils/sitting-journal.js')).listResumableSittings()))
+            .toEqual([]);
+        await other.close();
+
+        // Recovery sends the row recorded after that snapshot, then closes it as completed.
+        await page.goto('/index.html');
+        await expect.poll(async () => (await readJournal(page, recordId)).sitting?.status).toBe('completed');
+        await expect.poll(() => relay.received.length).toBe(2);
+        expect(relay.received[1].module_completed).toBe(true);
+        await expect(page.locator('#interruptedSession')).toBeHidden();
     });
 
     test('a sent snapshot whose payload the outbox did not keep (1.1.0) is not replaced', async ({ context, page }) => {

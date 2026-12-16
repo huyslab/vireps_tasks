@@ -294,11 +294,18 @@ export async function createGoNoGoTimeline(settings) {
  * The page was hidden for over 30 s mid-game (decision 4): the game is timed, so this
  * counts as an interruption. The rest of the block is skipped and the next block opens
  * with the reminder; in the last block, the rest of the game is skipped. In practice or the
- * quiz the game goes on to block 1. On the instruction pages it is only logged.
+ * quiz the game goes on to block 1. On the instruction pages, and on a block's reminder or
+ * prompts before its first trial, it is only logged.
  * @returns {string} What was done, for the resumption log.
  */
 export function goNoGoLongHide({ unit, index, trial }) {
   if (unit?.kind === 'block') {
+    // A block begins with its first trial. Hidden on its reminder or a prompt before that,
+    // none of its stimuli were shown, so nothing of it is skipped.
+    const begun = jsPsych.data.get().values().some((row) => (
+      row.module_element === index && row.trialphase === 'go_no_go' && row.block === unit.block
+    )) || (trial?.module_element === index && trial.trialphase === 'go_no_go' && trial.block === unit.block);
+    if (!begun) return 'logged';
     const last = unit.block >= GO_NO_GO_BLOCK_COUNT;
     if (last) {
       elementCutShort(index, { what: 'rest_of_element', block: unit.block, reason: 'hidden_over_30s' });

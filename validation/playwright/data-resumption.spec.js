@@ -32,8 +32,9 @@ const MODULE_1 = '/experiment.html?participant_id=simulate_resume&session_number
  * of a function of (row, count) for stop and (trial, count) for the others, where
  * count(phase) is how many rows of that phase
  * this page wrote: `stop` pauses after the first row it accepts; `hold` leaves the first
- * trial it accepts unfinished, as if the page died during it; `hide` hides the page as the
- * first trial it accepts starts. __stoppedAt is the trial index where stop or hold acted.
+ * trial it accepts unfinished, as if the page died during it; `hide` hides the page as a
+ * trial it accepts starts, unless the page is hidden already. __stoppedAt is the trial index
+ * where stop or hold acted; __hides counts the hides.
  */
 async function prepare(context, hooks) {
     const bodies = typeof hooks === 'string' ? { stop: hooks } : hooks;
@@ -53,7 +54,6 @@ async function prepare(context, hooks) {
         const counts = {};
         const count = (phase) => counts[phase] ?? 0;
         let holding = false;
-        let hidden = false;
         let instance;
         Object.defineProperty(window, 'jsPsych', {
             configurable: true,
@@ -78,8 +78,8 @@ async function prepare(context, hooks) {
                         window.__stoppedAt = value.getProgress().current_trial_global;
                         holding = true;
                     }
-                    if (!hidden && hide(trial, count)) {
-                        hidden = true;
+                    if (document.visibilityState !== 'hidden' && hide(trial, count)) {
+                        window.__hides = (window.__hides ?? 0) + 1;
                         window.__hiddenAt = value.getProgress().current_trial_global;
                         Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
                         document.dispatchEvent(new Event('visibilitychange'));
@@ -116,6 +116,17 @@ function readHeartbeat(page, recordId) {
         db.close();
         return heartbeat;
     }, recordId);
+}
+
+/** Shows a hidden page again, `ms` after it hid as far as the app can tell. */
+function showAfter(page, ms) {
+    return page.evaluate((ms) => {
+        const realNow = Date.now;
+        Date.now = () => realNow() + ms;
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+        document.dispatchEvent(new Event('visibilitychange'));
+        Date.now = realNow;
+    }, ms);
 }
 
 /** The record's data, decompressed when the outbox sent it compressed. */
@@ -391,6 +402,66 @@ test.describe('resuming Module 1', () => {
         expect(final.resumption_log.hides).toEqual([
             expect.objectContaining({ module_element: 3, action: 'skipped_rest_of_block', unit: { kind: 'block', block: 1 } })
         ]);
+    });
+
+    test('a long hide on the next block\'s reminder skips nothing of that block', async ({ context }) => {
+        // Hidden during block 1's 20th trial, then again on block 2's reminder; 31 s each.
+        const relay = await prepare(context, {
+            hide: `return (trial.data?.trialphase === 'go_no_go' && count('go_no_go') === 19) || trial.data?.trialphase === 'resume_reminder';`
+        });
+        const page = await context.newPage();
+        await page.goto(`${MODULE_1}&test_stop=1`);
+        await page.waitForFunction(() => window.__hides === 1, null, { timeout: 120000 });
+        await expect.poll(() => page.evaluate(() => jsPsych.data.get().filter({ trialphase: 'go_no_go' }).count())).toBe(20);
+        await showAfter(page, 31000);
+        await page.waitForFunction(() => window.__hides === 2, null, { timeout: 60000 });
+        await showAfter(page, 31000);
+        await page.waitForFunction(() => window.__simulationDone === true, null, { timeout: 180000 });
+        await page.evaluate(async () => (await import('/core/utils/data-handling.js')).finalSave());
+        await expect.poll(() => relay.received.some((record) => record.module_completed === true), { timeout: 30000 }).toBe(true);
+        const rows = await page.evaluate(() => jsPsych.data.get().values());
+        const final = contentOf(relay.received.filter((record) => record.module_completed === true).at(-1));
+
+        expect(count(rows, { trialphase: 'go_no_go', block: 1 })).toBe(20);
+        expect(count(rows, { trialphase: 'go_no_go', block: 2 })).toBe(120);
+        expect(count(rows, { trialphase: 'resume_reminder', module_element: 3 })).toBe(1);
+        expect(count(rows, { trialphase: 'acceptability_go_no_go' })).toBe(3);
+        expect(final.resumption_log.hides).toEqual([
+            expect.objectContaining({ module_element: 3, action: 'skipped_rest_of_block', unit: { kind: 'block', block: 1 } }),
+            expect.objectContaining({ module_element: 3, action: 'logged', unit: { kind: 'block', block: 2 } })
+        ]);
+    });
+
+    test('a people game whose practice had begun goes on to block 1 after a second interruption', async ({ context }) => {
+        // Segment 1 dies during the first practice trial, before it wrote a row; segment 2
+        // dies on block 1's reminder.
+        const relay = await prepare(context, {
+            hold: `return location.search.includes('later') ? trial.data?.trialphase === 'resume_reminder' : trial.data?.trialphase === 'go_no_go_training';`
+        });
+        const { recordId } = await interrupt(context);
+        const second = await context.newPage();
+        await second.goto(`${MODULE_1}&test_stop=1&later=1`);
+        await expect(second.locator('#resume-message')).toContainText('the people game carries on from block 1');
+        await second.getByRole('button', { name: 'Resume' }).click();
+        await second.waitForFunction(() => window.__stoppedAt !== undefined, null, { timeout: 120000 });
+        const stoppedAt = await second.evaluate(() => window.__stoppedAt);
+        await expect.poll(async () => (await readHeartbeat(second, recordId))?.progress?.trial?.index).toBe(stoppedAt);
+        await second.close();
+
+        const result = await resume(context, relay, 'the people game carries on from block 1');
+        const { rows, final } = result;
+        expectOneSittingWithoutRepeats(result, recordId);
+        expect(count(rows, { trialphase: 'go_no_go_training' })).toBe(0);
+        expect(count(rows, { trialphase: 'go_no_go_instruction_quiz' })).toBe(0);
+        expect(count(rows, { trialphase: 'go_no_go', block: 1, segment: 3 })).toBe(120);
+        expect(count(rows, { trialphase: 'go_no_go', block: 2, segment: 3 })).toBe(120);
+        expect(final.resumption_log.skips).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+                module_element: 3,
+                what: 'trial_in_progress',
+                trial: expect.objectContaining({ trialphase: 'go_no_go_training' })
+            })
+        ]));
     });
 
     test('a long hide in the people game skips the rest of the block', async ({ context }) => {

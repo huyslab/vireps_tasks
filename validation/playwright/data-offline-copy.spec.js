@@ -354,6 +354,40 @@ test('an update still downloading does not hold up a session that has a complete
     }
 });
 
+/**
+ * Writes an interrupted Module 1 sitting into the journal, marked resumable and last alive
+ * at `lastAlive`, as a page that closed mid-module leaves it.
+ */
+function addInterruptedSitting(page, lastAlive) {
+    return page.evaluate(async (lastAlive) => {
+        const journal = await import('/core/utils/sitting-journal.js');
+        await journal.listSittings();
+        const db = await new Promise((resolveDb, reject) => {
+            const request = indexedDB.open('vireps_sitting_journal');
+            request.onsuccess = () => resolveDb(request.result);
+            request.onerror = () => reject(request.error);
+        });
+        await new Promise((resolveWrite, reject) => {
+            const tx = db.transaction(['sittings', 'heartbeats'], 'readwrite');
+            const record_id = 'QRYAZA_2026-12-16_09:00:00';
+            tx.objectStore('sittings').put({
+                record_id,
+                participant_id: 'QRYAZA',
+                session: 'wk0',
+                module: 'module_1',
+                status: 'open',
+                resumable: true,
+                opened_at: lastAlive,
+                launch_query: 'participant_id=QRYAZA&session_number=1&module=module_1'
+            });
+            tx.objectStore('heartbeats').put({ record_id, last_alive: lastAlive });
+            tx.oncomplete = resolveWrite;
+            tx.onerror = () => reject(tx.error);
+        });
+        db.close();
+    }, lastAlive);
+}
+
 test('no update takes over while an interrupted session can be resumed', async ({ context, page }) => {
     test.setTimeout(FILL_TIMEOUT_MS + 180_000);
     const site = await startMirrorSite();
@@ -365,33 +399,7 @@ test('no update takes over while an interrupted session can be resumed', async (
         const firstVersion = await prepareOnLauncher(page, site);
 
         // A session was interrupted on this tablet and can still be resumed.
-        await page.evaluate(async () => {
-            const journal = await import('/core/utils/sitting-journal.js');
-            await journal.listSittings();
-            const db = await new Promise((resolveDb, reject) => {
-                const request = indexedDB.open('vireps_sitting_journal');
-                request.onsuccess = () => resolveDb(request.result);
-                request.onerror = () => reject(request.error);
-            });
-            await new Promise((resolveWrite, reject) => {
-                const tx = db.transaction(['sittings', 'heartbeats'], 'readwrite');
-                const record_id = 'QRYAZA_2026-12-16_09:00:00';
-                tx.objectStore('sittings').put({
-                    record_id,
-                    participant_id: 'QRYAZA',
-                    session: 'wk0',
-                    module: 'module_1',
-                    status: 'open',
-                    resumable: true,
-                    opened_at: Date.now(),
-                    launch_query: 'participant_id=QRYAZA&session_number=1&module=module_1'
-                });
-                tx.objectStore('heartbeats').put({ record_id, last_alive: Date.now() });
-                tx.oncomplete = resolveWrite;
-                tx.onerror = () => reject(tx.error);
-            });
-            db.close();
-        });
+        await addInterruptedSitting(page, Date.now());
 
         // A release lands. The launcher looks for it, but nothing installs or takes over.
         site.publish('9.9.9-test');
@@ -415,6 +423,33 @@ test('no update takes over while an interrupted session can be resumed', async (
         await expect(page.locator('#interruptedSession')).toBeHidden();
         await page.goto(`${site.origin}/index.html`);
         await expect(status).toContainText('Ready to run without internet (version 9.9.9-test', { timeout: FILL_TIMEOUT_MS });
+    } finally {
+        await site.close();
+    }
+});
+
+test('an interrupted session past its 12 hours no longer holds an update back', async ({ context, page }) => {
+    test.setTimeout(FILL_TIMEOUT_MS + 180_000);
+    const site = await startMirrorSite();
+    try {
+        await context.addInitScript(() => {
+            window.__enableOfflineCopyForTesting = true;
+            window.__redcapDeviceStatusForTesting = { approved: true };
+        });
+        await prepareOnLauncher(page, site);
+        // Last alive 13 hours ago. Saving is off on this host, so recovery leaves it open,
+        // as it does on a tablet that cannot upload.
+        await addInterruptedSitting(page, Date.now() - 13 * 60 * 60 * 1000);
+
+        site.publish('9.9.9-test');
+        await page.goto(`${site.origin}/index.html`);
+        await expect(page.locator('#offlineCopyStatus'))
+            .toContainText('Ready to run without internet (version 9.9.9-test', { timeout: FILL_TIMEOUT_MS });
+        await expect(page.locator('#interruptedSession')).toBeHidden();
+        expect(await page.evaluate(async () => {
+            const journal = await import('/core/utils/sitting-journal.js');
+            return (await journal.listSittings()).map((sitting) => sitting.status);
+        })).toEqual(['open']);
     } finally {
         await site.close();
     }

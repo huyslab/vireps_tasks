@@ -734,9 +734,10 @@
             const closeButton = document.getElementById('resume-close');
             overlay.style.display = 'flex';
             if (!prepared.ok) {
-                message.textContent = prepared.reason === 'expired'
-                    ? 'It was interrupted too long ago to be resumed. Its data has been kept and is being sent.'
-                    : 'It cannot be resumed on this tablet: its last save is not stored here. Its data has been kept and is being sent.';
+                message.textContent = {
+                    expired: 'It was interrupted too long ago to be resumed. Its data has been kept and is being sent.',
+                    completed: 'It had already finished, so there is nothing left to resume. Its data has been kept and is being sent.'
+                }[prepared.reason] ?? 'It cannot be resumed on this tablet: its last save is not stored here. Its data has been kept and is being sent.';
                 countdown.textContent = 'Return to the setup page and tell the study team.';
                 resumeButton.hidden = true;
                 closeButton.textContent = 'Back to setup';

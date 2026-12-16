@@ -123,15 +123,19 @@ test('go/no-go carries on at the next block whatever the gap, and ends if the la
     assert.deepEqual(inBlock2.elements[3], { action: 'skip', reason: 'last_block_interrupted' });
 });
 
-test('go/no-go counts a block as begun from its start, before its first trial ends', () => {
+test('go/no-go counts a block as begun at its first trial, not at the screens before it', () => {
     index = 0;
+    const outcomes = { 0: 'completed', 1: 'completed', 2: 'completed' };
     const block1 = Array.from({ length: 120 }, (_, k) => row(3, { trialphase: 'go_no_go', block: 1, trial: k + 1 }));
-    // A fullscreen prompt opened block 2: no go/no-go trial of block 2 has finished.
-    const result = plan({
-        rows: block1,
-        progress: { outcomes: { 0: 'completed', 1: 'completed', 2: 'completed' }, element: 3, unit: { kind: 'block', block: 2 } }
-    });
-    assert.deepEqual(result.elements[3], { action: 'skip', reason: 'last_block_interrupted' });
+    // Block 2 had opened, but only its reminder (or a fullscreen prompt) was on screen.
+    const reminder = { index: index, module_element: 3, trialphase: 'resume_reminder' };
+    const onReminder = plan({ rows: block1, progress: { outcomes, element: 3, unit: { kind: 'block', block: 2 }, trial: reminder } });
+    assert.deepEqual(onReminder.elements[3], { action: 'continue', from: { block: 2 } });
+
+    // Its first trial had started, though it never finished.
+    const firstTrial = { index: index, module_element: 3, trialphase: 'go_no_go', block: 2, trial: 1 };
+    const inFirstTrial = plan({ rows: block1, progress: { outcomes, element: 3, unit: { kind: 'block', block: 2 }, trial: firstTrial } });
+    assert.deepEqual(inFirstTrial.elements[3], { action: 'skip', reason: 'last_block_interrupted' });
 });
 
 test('go/no-go interrupted in practice or the quiz goes to its first block; on instruction pages it starts again', () => {
@@ -148,13 +152,33 @@ test('go/no-go interrupted in practice or the quiz goes to its first block; on i
     const quizCutOff = { index: index + 5, module_element: 3, trialphase: 'go_no_go_instruction_quiz' };
     assert.deepEqual(
         plan({ rows: pages, progress: { outcomes, element: 3, trial: quizCutOff } }).elements[3],
-        { action: 'continue', from: { block: 1 } }
+        { action: 'continue', from: { block: 1 }, cutOff: quizCutOff }
     );
     const firstPracticeCutOff = { index: index + 5, module_element: 3, trialphase: 'go_no_go_training' };
     assert.deepEqual(
         plan({ rows: pages, progress: { ...inPages, trial: firstPracticeCutOff } }).elements[3],
-        { action: 'continue', from: { block: 1 } }
+        { action: 'continue', from: { block: 1 }, cutOff: firstPracticeCutOff }
     );
+});
+
+test('go/no-go remembers practice begun in an earlier segment through a second interruption', () => {
+    index = 0;
+    const outcomes = { 0: 'completed', 1: 'completed', 2: 'completed' };
+    const pages = [row(3, { trialphase: 'go_no_go_instruction' })];
+    // Segment 1 was cut off in the first practice trial, before it wrote a row. Segment 2
+    // was interrupted on block 1's reminder.
+    const firstPractice = { index: 40, module_element: 3, trialphase: 'go_no_go_training' };
+    const log = { skips: [{ module_element: 3, what: 'trial_in_progress', trial: firstPractice }] };
+    const reminder = { index: 41, module_element: 3, trialphase: 'resume_reminder' };
+    const result = plan({ rows: pages, progress: { outcomes, element: 3, unit: { kind: 'block', block: 1 }, trial: reminder, log } });
+    assert.deepEqual(result.elements[3], { action: 'continue', from: { block: 1 } });
+
+    // The same goes for a block: its first trial cut off in segment 1 counts as begun.
+    const block1 = Array.from({ length: 3 }, (_, k) => row(3, { trialphase: 'go_no_go', block: 1, trial: k + 1 }));
+    const block2Start = { index: 42, module_element: 3, trialphase: 'go_no_go', block: 2, trial: 1 };
+    const later = { skips: [{ module_element: 3, what: 'trial_in_progress', trial: block2Start }] };
+    const afterBlock2 = plan({ rows: block1, progress: { outcomes, element: 3, unit: { kind: 'block', block: 2 }, log: later } });
+    assert.deepEqual(afterBlock2.elements[3], { action: 'skip', reason: 'last_block_interrupted' });
 });
 
 test('ratings carry on at the next item within 30 s and are skipped after', () => {
