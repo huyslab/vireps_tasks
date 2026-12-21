@@ -717,7 +717,10 @@
             const label = elementLabel(elements[index]);
             if (decision.action === 'restart') return `Tap Resume: ${label} starts again from its first page.`;
             if (decision.action === 'skip') return `Tap Resume: the rest of ${label} is skipped, and ${thenWhat}.`;
-            if (decision.action === 'complete') return `Tap Resume: ${label} had already finished its measurement, so ${thenWhat}.`;
+            if (decision.action === 'complete') {
+                const finished = decision.reason === 'measured' ? 'finished its measurement' : 'finished its last block';
+                return `Tap Resume: ${label} had already ${finished}, so ${thenWhat}.`;
+            }
             if (decision.from?.block) return `Tap Resume: ${label} carries on from block ${decision.from.block}.`;
             const step = decision.from?.next_item !== undefined ? 'question' : 'trial';
             return `Tap Resume: ${label} carries on from the next ${step}.`;

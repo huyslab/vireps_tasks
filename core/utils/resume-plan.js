@@ -153,25 +153,37 @@ export function furthestReached(field) {
  * begun, whatever the gap. A task interrupted in practice or a quiz carries on at its first
  * block; one interrupted on instruction pages starts again.
  *
+ * Interrupted inside a block, the rest of it is skipped (`blockCutShort` names it, for the
+ * log), and inside the last block the task ends there. A block whose trials were over (on
+ * the summary screen after them, say) is not cut short, and the last one leaves the task
+ * done. Tasks under this rule report their blocks (unitStarted, and unitFinished as a
+ * block's trials end, in module-run.js): the last block begun is unfinished only while it
+ * is still the running unit.
+ *
  * A block has begun once its first main trial has started, and practice once a practice or
  * quiz trial has: a row, the trial cut off now, or one cut off in an earlier segment. The
  * screens before them (the instruction pages, a block's reminder or prompts) show none of
  * the block's stimuli, so an interruption on them leaves the block to come.
  * @param {Object} input
  * @param {Array<Object>} [input.skipped] - Trials earlier segments skipped as cut off.
+ * @param {Object|null} [input.unit] - The unit running when the page stopped.
  * @param {number} input.blockCount
  * @param {(row: Object) => number|null} input.blockOf - The main-task block of a row, or null.
  * @param {(row: Object) => boolean} input.isPreparation - Practice and quiz rows.
  */
-export function blockUnitPlan({ rows, inProgress, skipped = [], blockCount, blockOf, isPreparation }) {
+export function blockUnitPlan({ rows, inProgress, skipped = [], unit = null, blockCount, blockOf, isPreparation }) {
     const counts = (row) => Number.isInteger(blockOf(row)) || isPreparation(row);
     const cutOff = inProgress && counts(inProgress) ? inProgress : null;
     const seen = [...rows, ...skipped, ...(cutOff ? [cutOff] : [])];
-    const carryOn = (from) => ({ action: 'continue', from, ...(cutOff ? { cutOff } : {}) });
+    const carryOn = (from, more = {}) => ({ action: 'continue', from, ...more, ...(cutOff ? { cutOff } : {}) });
     const begun = seen.map(blockOf).filter(Number.isInteger);
     if (begun.length > 0) {
-        const next = Math.max(...begun) + 1;
-        return next > blockCount ? { action: 'skip', reason: 'last_block_interrupted' } : carryOn({ block: next });
+        const last = Math.max(...begun);
+        const finished = !(unit?.kind === 'block' && unit.block === last);
+        if (last >= blockCount) {
+            return finished ? { action: 'complete', reason: 'last_block_finished' } : { action: 'skip', reason: 'last_block_interrupted' };
+        }
+        return carryOn({ block: last + 1 }, finished ? {} : { blockCutShort: last });
     }
     if (seen.some(isPreparation)) return carryOn({ block: 1 });
     return { action: 'restart' };

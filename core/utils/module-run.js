@@ -98,7 +98,7 @@ function elementSkipped(index, reason) {
  * Applies a resume plan (resume-plan.js) to the run: the interrupted element, if skipped,
  * ended CUT_SHORT; if complete, it ended COMPLETED; if carried on, it opens with the
  * reminder screen, and the trial the interruption cut off is logged, so later plans never
- * show it either.
+ * show it either, as is the rest of a block it cut short.
  * @param {{interrupted: number|null, elements: Array<Object>}} plan
  */
 function applyResumePlan(plan) {
@@ -123,6 +123,15 @@ function applyResumePlan(plan) {
         }
         if (decision.action === 'continue') {
             state.reminderFor = index;
+            if (Number.isInteger(decision.blockCutShort)) {
+                logSkip({
+                    module_element: index,
+                    task: state.elements[index]?.name ?? null,
+                    what: 'rest_of_block',
+                    block: decision.blockCutShort,
+                    reason: 'interrupted'
+                });
+            }
             if (decision.cutOff) {
                 logSkip({
                     module_element: index,
@@ -254,8 +263,9 @@ function reminderTrial(index, contract, config) {
     };
 }
 
-// jsPsych's TimelineNodeStatus.PAUSED (not exported by its build).
+// jsPsych's TimelineNodeStatus.PAUSED and COMPLETED (not exported by its build).
 const TIMELINE_PAUSED = 2;
+const TIMELINE_COMPLETED = 3;
 let hide = null;
 let watchingHides = false;
 
@@ -311,16 +321,21 @@ function watchLongHides() {
 /**
  * The long-hide rule for a timed single-block task (decision 4), for its contract's
  * `onLongHide`: once its main trials have begun, a hide over 30 s skips the rest of it,
- * as a gap over 30 s would on resume. Before that (instructions, practice) it is logged.
+ * as a gap over 30 s would on resume. It is only logged when there is nothing to skip:
+ * before the main trials (instructions, practice, the reminder of a resumed task) and
+ * after the last of them.
  * @param {Object} options
  * @param {string} options.timelineName - The name of the timeline holding the main trials,
- *   aborted to skip the rest of them.
+ *   one child per trial, aborted to skip the rest of them.
  * @param {(row: Object) => boolean} options.isMain - Whether a row, or the trial the page
  *   hid during, is one of the main trials.
  * @returns {(hide: {index: number, trial: Object|null}) => string}
  */
 function cutShortOnLongHide({ timelineName, isMain }) {
     return ({ index, trial }) => {
+        // jsPsych creates a timeline's children as it starts, and runs them in order.
+        const main = window.jsPsych.timeline?.getActiveTimelineByName(timelineName);
+        if (!main || main.children.at(-1)?.status === TIMELINE_COMPLETED) return 'logged';
         const begun = window.jsPsych.data.get().values().some((row) => row.module_element === index && isMain(row))
             || (trial?.module_element === index && isMain(trial));
         if (!begun) return 'logged';

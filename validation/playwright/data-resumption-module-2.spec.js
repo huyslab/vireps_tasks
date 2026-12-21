@@ -66,11 +66,15 @@ test.describe('resuming Module 2', () => {
         const { recordId } = await interrupt(context, MODULE_2);
         await backdateLastAlive(context, recordId, 10 * 60 * 1000);
         const result = await resume(context, relay, 'the card choosing game carries on from block 4', MODULE_2);
-        const { rows } = result;
+        const { rows, final } = result;
 
         expectOneSitting(result, recordId);
         expectNoRepeats(rows, 'pilt', (row) => `${row.block}:${row.trial}`);
         expect(count(rows, { trialphase: 'pilt', block: 3 })).toBe(1);
+        // The rest of block 3 is logged as skipped.
+        expect(final.resumption_log.skips).toEqual(expect.arrayContaining([
+            expect.objectContaining({ module_element: 3, what: 'rest_of_block', block: 3, reason: 'interrupted' })
+        ]));
         const later = rows.filter((row) => row.trialphase === 'pilt' && row.segment === 2);
         expect(later.every((row) => row.block >= 4)).toBe(true);
         expect(new Set(later.map((row) => row.block))).toEqual(new Set(oneTo(15).slice(3)));
@@ -83,6 +87,34 @@ test.describe('resuming Module 2', () => {
         expect(count(rows, { trialphase: 'resume_reminder', module_element: 3 })).toBe(1);
         // A block interrupted is not the game cut short: it is rated.
         expect(count(rows, { trialphase: 'acceptability_PILT' })).toBe(3);
+    });
+
+    test('the card game interrupted on a summary between blocks cuts nothing short', async ({ context }) => {
+        // The page dies on block 3's summary, after its last choice.
+        const relay = await prepare(context, { hold: `return trial.data?.trialphase === 'card_choosing_inter_block' && count('card_choosing_inter_block') === 2;` });
+        const { recordId } = await interrupt(context, MODULE_2);
+        const result = await resume(context, relay, 'the card choosing game carries on from block 4', MODULE_2);
+        const { rows, final } = result;
+
+        expectOneSitting(result, recordId);
+        expect(count(rows, { trialphase: 'pre_block', segment: 2 })).toBe(12);
+        expect(final.resumption_log.skips.filter((skip) => skip.what === 'rest_of_block')).toEqual([]);
+        expect(count(rows, { trialphase: 'acceptability_PILT' })).toBe(3);
+    });
+
+    test('the card game interrupted on its last summary counts as done, and its ratings follow', async ({ context }) => {
+        const relay = await prepare(context, { hold: `return trial.data?.trialphase === 'card_choosing_inter_block' && count('card_choosing_inter_block') === 14;` });
+        const { recordId } = await interrupt(context, MODULE_2);
+        const result = await resume(context, relay, 'the card choosing game had already finished its last block', MODULE_2);
+        const { rows, final } = result;
+
+        expectOneSitting(result, recordId);
+        expect(count(rows, { trialphase: 'pilt', segment: 2 })).toBe(0);
+        expect(count(rows, { trialphase: 'acceptability_PILT' })).toBe(3);
+        expect(final.resumption_log.skips).toEqual(expect.arrayContaining([
+            expect.objectContaining({ module_element: 3, what: 'rest_of_element', reason: 'last_block_finished' })
+        ]));
+        expect(final.resumption_log.skips.filter((skip) => skip.what === 'rest_of_block')).toEqual([]);
     });
 
     test('the piggy-bank game back within 30 s carries on at its next trial, its totals intact', async ({ context }) => {
@@ -175,6 +207,29 @@ test.describe('resuming Module 2', () => {
         ]);
     });
 
+    test('a long hide on the resumed piggy-bank game\'s reminder skips nothing of it', async ({ context }) => {
+        // Interrupted after trial 10; the resumed page is then hidden for 31 s on the reminder.
+        const relay = await prepare(context, {
+            stop: `return !location.search.includes('later') && row.trialphase === 'vigour_trial' && count('vigour_trial') === 10;`,
+            hide: `return location.search.includes('later') && trial.data?.trialphase === 'resume_reminder';`
+        });
+        await interrupt(context, MODULE_2);
+        const page = await context.newPage();
+        await page.goto(`${MODULE_2}&test_stop=1&later=1`);
+        await expect(page.locator('#resume-message')).toContainText('the piggy-bank game carries on from the next trial');
+        await page.getByRole('button', { name: 'Resume' }).click();
+        await page.waitForFunction(() => window.__hides === 1, null, { timeout: 120000 });
+        await showAfter(page, 31000);
+        const { rows, final } = await runToEnd(page, relay);
+
+        expect(numbers(rows, 'vigour_trial', 'trial_number')).toEqual(oneTo(36));
+        expect(count(rows, { trialphase: 'acceptability_vigour' })).toBe(3);
+        expect(count(rows, { trialphase: 'vigour_test' })).toBe(9);
+        expect(final.resumption_log.hides).toEqual([
+            expect.objectContaining({ module_element: 5, action: 'logged' })
+        ]);
+    });
+
     test('the last round of the card game interrupted in its second block carries on at its third', async ({ context }) => {
         const relay = await prepare(context, `return row.trialphase === 'pilt_test' && row.test_block === 2;`);
         const { recordId } = await interrupt(context, MODULE_2);
@@ -187,6 +242,33 @@ test.describe('resuming Module 2', () => {
         const later = rows.filter((row) => row.trialphase === 'pilt_test' && row.segment === 2);
         expect(new Set(later.map((row) => row.test_block))).toEqual(new Set([3, 4, 5]));
         expect(count(rows, { trialphase: 'post-pilt_test_test_instructions', segment: 2 })).toBe(0);
+    });
+
+    test('the tapping warm-up gives a slow first attempt its retake, counting this run\'s attempts only', async ({ page }) => {
+        // A page that stops before running a timeline, so the rate trial runs in isolation.
+        await page.goto('/experiment.html?participant_id=invalid%20participant');
+        const attempts = await page.evaluate(async () => {
+            const { createMaxPressTimeline } = await import('/tasks/max-press-test/task.js');
+            const [run] = createMaxPressTimeline({ minSpeed: 3, duration: 7000 });
+            const loop = run.timeline[1];
+            const rate = loop.timeline[0];
+            const store = jsPsych.data.get();
+            // A slow attempt from an earlier segment, before this run of the test began.
+            store.push({ trialphase: 'max_press_rate', trial_index: 0, avgSpeed: 0.2, attempt: 1, final_attempt: false });
+            run.on_timeline_start();
+            const attempt = (trial_index, avgSpeed) => {
+                // jsPsych stores a trial's row before calling its on_finish.
+                const row = { trialphase: 'max_press_rate', trial_index, avgSpeed };
+                store.push(row);
+                rate.on_finish(row);
+                return { attempt: row.attempt, final: row.final_attempt, retake: loop.loop_function() };
+            };
+            return [attempt(1, 0.5), attempt(2, 0.5)];
+        });
+        expect(attempts).toEqual([
+            { attempt: 1, final: false, retake: true },
+            { attempt: 2, final: true, retake: false }
+        ]);
     });
 
     test('the tapping warm-up starts again until measured, then counts as done', async ({ context }) => {

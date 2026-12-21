@@ -155,9 +155,11 @@ const maxPressRateTrial = (settings) => {
             if (window.simulating) {
                 data.avgSpeed = 5.0;
             }
-            // Its row is not stored yet. The final attempt is the one the test keeps: fast
-            // enough, or the second (resume.js reads it).
-            data.attempt = attemptsThisRun().length + 1;
+            // The final attempt is the one the test keeps: fast enough, or the second
+            // (resume.js reads it). jsPsych stores this row before on_finish, so it is left
+            // out of the count.
+            const earlier = attemptsThisRun().filter((row) => row !== data && row.trial_index !== data.trial_index);
+            data.attempt = earlier.length + 1;
             data.final_attempt = data.avgSpeed >= settings.minSpeed || data.attempt >= 2;
         }
     };

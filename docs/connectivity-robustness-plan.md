@@ -519,6 +519,12 @@ module. Where the build departs from C1-C8, or from Module 1:
     `conditional_function`. Rows carry `n_blocks` (PILT), or `test_block` and
     `n_test_blocks` (the test, whose own `block` ids are mixed: "pavlovian", then 1-4), so
     a plan knows the last block without the sequence.
+  - A block reports itself as it begins and as its trials end (`unitStarted`,
+    `unitFinished`), before the card game's summary screen. Interrupted inside a block,
+    the rest of it is logged as a `rest_of_block` skip. Interrupted after a block's trials
+    (on its summary, say), nothing is cut short, and after the last block the task counts
+    as done (`complete`, reason `last_block_finished`), so its ratings follow. The people
+    game (Module 1) follows the same rule.
   - Single-block tasks follow the 30 s rule: the lottery, the piggy-bank games (vigour,
     PIT, and both with the grip) and the piggy-bank choices (`vigour_test`). Each trial
     carries its place in the task's fixed list (`prepilt_trial`, `trial_number`,
@@ -556,7 +562,9 @@ module. Where the build departs from C1-C8, or from Module 1:
   the lottery, the choices and the grip tests are not. Once a piggy-bank game's main
   trials have begun, a hide over 30 s skips the rest of it, and so what needs it (its
   ratings; after vigour, the choices). Before that a long hide is only logged
-  (`cutShortOnLongHide`, `core/utils/module-run.js`).
+  (`cutShortOnLongHide`, `core/utils/module-run.js`), as it is on a resumed game's
+  reminder and after its last trial: only a running main timeline with trials left is
+  cut short.
 - **Simulation.** Module 2 now completes in jsPsych's data-only simulation, which it could
   not before. `on_load` handlers that draw return early when nothing is displayed
   (`simulatingWithoutDisplay`), and the grip tests return fixed simulated measurements.

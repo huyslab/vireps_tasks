@@ -10,6 +10,7 @@ import {
   isValidNumber,
   countOccurrences,
     isTouchDevice } from '@utils/index.js'; // Adjust path as needed
+import { unitFinished, unitStarted } from '@utils/module-run.js';
 
 
 // CONSTANTS
@@ -453,7 +454,9 @@ function buildPostLearningTest(structure, settings = {test_confidence_every: 4})
             ],
             timeline_variables: structure[i],
             data: { test_block: i + 1, n_test_blocks: structure.length },
-            conditional_function: () => !resumeFrom || i + 1 >= resumeFrom.block
+            conditional_function: () => !resumeFrom || i + 1 >= resumeFrom.block,
+            on_timeline_start: () => unitStarted({ kind: 'block', block: i + 1 }),
+            on_timeline_finish: unitFinished
         });
     }
 
@@ -600,6 +603,8 @@ function buildCardChoosingTask(structure, insert_msg = true, settings = {task_na
                 // How many blocks there are: resuming (resume.js) ends the task when the
                 // interrupted block was the last.
                 data: { n_blocks: structure.length },
+                // The block's choices are over (see the block's node below).
+                ...(isValidNumber(block_number) ? { on_timeline_finish: unitFinished } : {}),
                 // Set state tracking on block start
                 on_start: (i === (structure.length - 1)) ? () => {
                     // Handle last block specially
@@ -626,10 +631,14 @@ function buildCardChoosingTask(structure, insert_msg = true, settings = {task_na
         }
 
         // One node per block. Resumed after an interruption (resume.js), the task carries on
-        // at the start of resume_from.block, skipping the blocks before it.
+        // at the start of resume_from.block, skipping the blocks before it. A numbered block
+        // reports itself as it begins, and as its choices end, before its summary screen,
+        // so an interruption there does not cut it short.
+        const numbered = isValidNumber(block_number);
         card_choosing_task.push({
             timeline: block,
-            conditional_function: () => !resumeFrom || !isValidNumber(block_number) || block_number >= resumeFrom.block
+            conditional_function: () => !resumeFrom || !numbered || block_number >= resumeFrom.block,
+            ...(numbered ? { on_timeline_start: () => unitStarted({ kind: 'block', block: block_number }) } : {})
         });
     }
 

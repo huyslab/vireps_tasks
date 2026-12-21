@@ -81,12 +81,23 @@ test('the card game carries on at the next block whatever the gap, and ends if i
     const practice = row(pilt, { trialphase: 'pilt', block: 'practice2', trial: 0 });
     const block = (b) => Array.from({ length: 3 }, (_, k) => row(pilt, { trialphase: 'pilt', block: b, trial: k + 1, n_blocks: 15 }));
     const rows = [practice, ...block(1), ...block(2)];
+    // Inside block 2: the rest of it is named, for the log.
     assert.deepEqual(
-        decisionAt('PILT', { rows, unit: null, gapMs: 3_600_000 }),
-        { action: 'continue', from: { block: 3 } }
+        decisionAt('PILT', { rows, unit: { kind: 'block', block: 2 }, gapMs: 3_600_000 }),
+        { action: 'continue', from: { block: 3 }, blockCutShort: 2 }
     );
+    // On block 2's summary, its choices over: nothing of it is cut short.
+    const summary = { index: index, module_element: pilt, trialphase: 'card_choosing_inter_block' };
+    assert.deepEqual(decisionAt('PILT', { rows, trial: summary }), { action: 'continue', from: { block: 3 } });
+    // On block 3's screen before its first choice: block 3 runs.
+    assert.deepEqual(decisionAt('PILT', { rows, unit: { kind: 'block', block: 3 } }), { action: 'continue', from: { block: 3 } });
+
     const all = [practice, ...Array.from({ length: 15 }, (_, b) => block(b + 1)).flat()];
-    assert.deepEqual(decisionAt('PILT', { rows: all }), { action: 'skip', reason: 'last_block_interrupted' });
+    assert.deepEqual(decisionAt('PILT', { rows: all, unit: { kind: 'block', block: 15 } }), { action: 'skip', reason: 'last_block_interrupted' });
+    // On the last summary, the game is done, and its ratings follow.
+    const done = planAt('PILT', { rows: all, trial: summary });
+    assert.deepEqual(done.elements[pilt], { action: 'complete', reason: 'last_block_finished' });
+    assert.equal(willRunAfterResume(ELEMENTS, done.elements, pilt + 1), true);
     // In the practice or quiz: carry on at block 1; on the pages before them: start again.
     assert.deepEqual(decisionAt('PILT', { rows: [practice] }), { action: 'continue', from: { block: 1 } });
     const quiz = row(pilt, { trialphase: 'instruction_quiz' });
@@ -102,8 +113,16 @@ test('the post-learning test carries on at its next block, the Pavlovian block c
     // Confidence ratings carry the block's place too, but no trial of their own.
     const confidence = row(test, { trialphase: 'test-confidence', test_block: 1, n_test_blocks: 5 });
     assert.deepEqual(decisionAt('post_PILT_test', { rows: [...pavlovian, confidence], gapMs: 3_600_000 }), { action: 'continue', from: { block: 2 } });
+    const inBlock1 = { kind: 'block', block: 1 };
+    assert.deepEqual(
+        decisionAt('post_PILT_test', { rows: [...pavlovian, confidence], unit: inBlock1 }),
+        { action: 'continue', from: { block: 2 }, blockCutShort: 1 }
+    );
     const last = row(test, { trialphase: 'pilt_test', block: 4, trial: 1, test_block: 5, n_test_blocks: 5 });
-    assert.deepEqual(decisionAt('post_PILT_test', { rows: [...pavlovian, last] }), { action: 'skip', reason: 'last_block_interrupted' });
+    assert.deepEqual(
+        decisionAt('post_PILT_test', { rows: [...pavlovian, last], unit: { kind: 'block', block: 5 } }),
+        { action: 'skip', reason: 'last_block_interrupted' }
+    );
     const instructions = row(test, { trialphase: 'post-pilt_test_test_instructions' });
     assert.deepEqual(decisionAt('post_PILT_test', { rows: [instructions] }), { action: 'restart' });
 });

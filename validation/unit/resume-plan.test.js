@@ -119,11 +119,16 @@ test('go/no-go carries on at the next block whatever the gap, and ends if the la
     const block1 = Array.from({ length: 30 }, (_, k) => row(3, { trialphase: 'go_no_go', block: 1, trial: k + 1 }));
     const outcomes = { 0: 'completed', 1: 'completed', 2: 'completed' };
     const inBlock1 = plan({ rows: block1, progress: { outcomes, element: 3, unit: { kind: 'block', block: 1 } }, gapMs: 3_600_000 });
-    assert.deepEqual(inBlock1.elements[3], { action: 'continue', from: { block: 2 } });
+    // The rest of block 1 is named, for the log.
+    assert.deepEqual(inBlock1.elements[3], { action: 'continue', from: { block: 2 }, blockCutShort: 1 });
 
     const block2 = [...block1, row(3, { trialphase: 'go_no_go', block: 2, trial: 1 })];
     const inBlock2 = plan({ rows: block2, progress: { outcomes, element: 3, unit: { kind: 'block', block: 2 } } });
     assert.deepEqual(inBlock2.elements[3], { action: 'skip', reason: 'last_block_interrupted' });
+
+    // Once block 2's trials were over (its unit finished), the game was done.
+    const afterBlock2 = plan({ rows: block2, progress: { outcomes, element: 3, unit: null } });
+    assert.deepEqual(afterBlock2.elements[3], { action: 'complete', reason: 'last_block_finished' });
 });
 
 test('go/no-go counts a block as begun at its first trial, not at the screens before it', () => {

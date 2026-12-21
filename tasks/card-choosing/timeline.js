@@ -62,13 +62,18 @@ export function createCardChoosingTimeline(settings) {
       console.log("No blocks to add");
       timeline = [];
     } else {
-      // Set task start state tracking for first block, once, as it begins
+      // Set task start state tracking for first block, once, as it begins, after the
+      // block's own start (it reports itself for resuming)
+      const first = task_blocks[0];
+      const startBlock = first["on_timeline_start"];
       if (settings.task_name === "pilt") {
-        task_blocks[0]["on_timeline_start"] = () => {
+        first["on_timeline_start"] = () => {
+          startBlock?.();
           updateState("pilt_task_start");
         };
       } else if (settings.task_name === "wm") {
-        task_blocks[0]["on_timeline_start"] = () => {
+        first["on_timeline_start"] = () => {
+          startBlock?.();
           if (!(["wk24", "wk28"].includes(settings.session))) {
             updateState("no_resume_10_minutes");
           }
