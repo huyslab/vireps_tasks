@@ -1,7 +1,8 @@
+import { simulatingWithoutDisplay } from '@utils/index.js';
 import { saveDataREDCap, updateBonusState, updateState, showTemporaryWarning, kickOut, fullscreen_prompt } from '@utils/index.js';
 import { listenForSqueezes, releaseGrip } from '@utils/dynamometer.js';
 import { renderDebugForceGraph, createDebugForceGraphUpdater } from './debug-graph.js';
-import { shakePiggy, updatePiggyTails } from '@tasks/piggy-banks/utils.js';
+import { lastTaskRow, shakePiggy, updatePiggyTails } from '@tasks/piggy-banks/utils.js';
 
 const FULL_VIGOUR_TRIALS = [{ "magnitude": 1, "ratio": 1, "trialDuration": 6825 }, { "magnitude": 2, "ratio": 5, "trialDuration": 6956 }, { "magnitude": 1, "ratio": 10, "trialDuration": 7228 }, { "magnitude": 5, "ratio": 1, "trialDuration": 7221 }, { "magnitude": 5, "ratio": 10, "trialDuration": 7261 }, { "magnitude": 2, "ratio": 1, "trialDuration": 7386 }, { "magnitude": 1, "ratio": 5, "trialDuration": 7009 }, { "magnitude": 5, "ratio": 5, "trialDuration": 7376 }, { "magnitude": 2, "ratio": 10, "trialDuration": 6666 }, { "magnitude": 1, "ratio": 1, "trialDuration": 6962 }, { "magnitude": 2, "ratio": 5, "trialDuration": 6501 }, { "magnitude": 2, "ratio": 1, "trialDuration": 7236 }, { "magnitude": 5, "ratio": 1, "trialDuration": 7490 }, { "magnitude": 1, "ratio": 10, "trialDuration": 6902 }, { "magnitude": 1, "ratio": 5, "trialDuration": 6888 }, { "magnitude": 2, "ratio": 10, "trialDuration": 6891 }, { "magnitude": 5, "ratio": 5, "trialDuration": 6535 }, { "magnitude": 5, "ratio": 10, "trialDuration": 6652 }, { "magnitude": 1, "ratio": 5, "trialDuration": 6890 }, { "magnitude": 5, "ratio": 5, "trialDuration": 7452 }, { "magnitude": 5, "ratio": 10, "trialDuration": 6954 }, { "magnitude": 2, "ratio": 1, "trialDuration": 6827 }, { "magnitude": 5, "ratio": 1, "trialDuration": 6679 }, { "magnitude": 1, "ratio": 10, "trialDuration": 7199 }, { "magnitude": 2, "ratio": 10, "trialDuration": 7207 }, { "magnitude": 1, "ratio": 1, "trialDuration": 7145 }, { "magnitude": 2, "ratio": 5, "trialDuration": 7465 }, { "magnitude": 1, "ratio": 5, "trialDuration": 6870 }, { "magnitude": 5, "ratio": 5, "trialDuration": 6726 }, { "magnitude": 2, "ratio": 10, "trialDuration": 6688 }, { "magnitude": 2, "ratio": 5, "trialDuration": 6506 }, { "magnitude": 5, "ratio": 1, "trialDuration": 7044 }, { "magnitude": 2, "ratio": 1, "trialDuration": 7293 }, { "magnitude": 1, "ratio": 1, "trialDuration": 7182 }, { "magnitude": 1, "ratio": 10, "trialDuration": 6862 }, { "magnitude": 5, "ratio": 10, "trialDuration": 6985 }];
 
@@ -93,7 +94,6 @@ function generateTrialStimulus(magnitude, ratio, settings) {
     `;
 }
 
-let dynTrialCounter    = 0;
 let dynFsChangeHandler = null;
 let dynResizeHandler   = null;
 let dynResizeTimer     = null;
@@ -116,6 +116,8 @@ function piggyBankTrial(settings) {
         save_timeline_variables: ['magnitude', 'ratio'],
         data: {
             trialphase: 'dynamometer_vigour_trial',
+            // The trial's place in VIGOUR_TRIALS, 1-27 (resume.js)
+            trial_number: jsPsych.timelineVariable('trial_number'),
             trial_duration: jsPsych.timelineVariable('trialDuration'),
             responseTime:     () => trialState.responseTime,
             viewport_width:   () => trialState.viewportWidth,
@@ -142,6 +144,7 @@ function piggyBankTrial(settings) {
             };
         },
         on_load: function () {
+            if (simulatingWithoutDisplay()) return;
             const magnitude = jsPsych.evaluateTimelineVariable('magnitude');
             const ratio     = jsPsych.evaluateTimelineVariable('ratio');
 
@@ -228,10 +231,8 @@ function piggyBankTrial(settings) {
             stopListening(); // idle stream between trials
             stopListening = () => {};
             jsPsych.pluginAPI.cancelAllKeyboardResponses();
-            dynTrialCounter++;
-            data.trial_number = dynTrialCounter;
 
-            if (dynTrialCounter % (VIGOUR_TRIALS.length / 3) === 0 || dynTrialCounter === VIGOUR_TRIALS.length) {
+            if (data.trial_number % (VIGOUR_TRIALS.length / 3) === 0 || data.trial_number === VIGOUR_TRIALS.length) {
                 saveDataREDCap();
                 updateBonusState(settings);
             }
@@ -264,32 +265,44 @@ function piggyBankTrial(settings) {
     };
 }
 
+// The timeline holding the main trials: a long hide ends it (plan, decision 4).
+const GRIP_VIGOUR_MAIN = 'dynamometer_vigour_main';
+
 function createDynVigourCoreTimeline(settings) {
-    const timeline = VIGOUR_TRIALS.map(trial => ({
+    // Resumed after an interruption (resume.js): the trials before resume_from.next_trial
+    // are skipped. They stay in the timeline, so the rebuilt structure matches the original.
+    const resumeFrom = settings.resume_from ?? null;
+    const timeline = VIGOUR_TRIALS.map((trial, index) => ({
         timeline: [kickOut(settings), fullscreen_prompt, piggyBankTrial(settings)],
-        timeline_variables: [trial]
+        timeline_variables: [{ ...trial, trial_number: index + 1 }],
+        conditional_function: () => !resumeFrom || index + 1 >= resumeFrom.next_trial
     }));
 
-    timeline[0]['on_timeline_start'] = () => {
-        updateState('no_resume_10_minutes');
-        updateState('dynamometer_vigour_task_start');
-        createPersistentCoinContainer();
-        taskTotalReward  = 0;
-        taskTotalPresses = 0;
-        dynTrialCounter  = 0;
+    return {
+        // Inside, so that the clean-up below still runs when a long hide ends the trials.
+        timeline: [{ timeline, name: GRIP_VIGOUR_MAIN }],
+        on_timeline_start: () => {
+            if (!resumeFrom) {
+                updateState('no_resume_10_minutes');
+                updateState('dynamometer_vigour_task_start');
+            }
+            createPersistentCoinContainer();
+            // Running totals start at 0, or carry on from the trials earlier segments finished.
+            const last = resumeFrom ? lastTaskRow('dynamometer_vigour_trial', settings) : null;
+            taskTotalReward  = last?.total_reward ?? 0;
+            taskTotalPresses = last?.total_presses ?? 0;
+        },
+        on_timeline_finish: () => {
+            removePersistentCoinContainer();
+            // Release the Bluetooth device so it does not keep streaming and
+            // draining its battery after the task ends.
+            releaseGrip(settings);
+        }
     };
-
-    timeline.at(-1)['on_timeline_finish'] = () => {
-        removePersistentCoinContainer();
-        // Release the Bluetooth device so it does not keep streaming and
-        // draining its battery after the task ends.
-        releaseGrip(settings);
-    };
-
-    return timeline;
 }
 
 export {
+    GRIP_VIGOUR_MAIN,
     createDynVigourCoreTimeline,
     updatePersistentCoinContainer,
     observeResizing,

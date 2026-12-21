@@ -1,3 +1,4 @@
+import { simulatingWithoutDisplay } from './simulation.js';
 // Grip session state and screens shared by every grip task: the calibration
 // value, the connect screen, and the gate that keeps grip games from running
 // without a calibration.
@@ -48,6 +49,7 @@ export function makeConnectTrial({ reconnect = false } = {}) {
             </div></div>`,
         data: { trialphase: label },
         on_load: () => {
+            if (simulatingWithoutDisplay()) return;
             const button = document.getElementById('connect-btn');
             const status = document.getElementById('connect-status');
             button.addEventListener('click', async () => {

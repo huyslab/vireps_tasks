@@ -2,8 +2,9 @@
 
 Status: in progress. Done: A2, A3, A5 and A7 (huyslab/vireps_tasks#29, released as
 1.0.0); B1-B7 (huyslab/vireps_tasks#30, released as 1.1.0, relay deployed 2026-12-14;
-notes under each item). Phase C: Module 1 is resumable (notes in "Module 1, as built",
-at the end of phase C); the fixes worth making now are made.
+notes under each item). Phase C: Modules 1 and 2 are resumable (notes in "Module 1, as
+built" and "Module 2, as built", at the end of phase C); the Questionnaires module is
+next. The fixes worth making now are made.
 Written 2026-12-11 against branch `claude/task-progress-bar` (`ecb1c46`).
 
 ## Ground rules
@@ -72,7 +73,7 @@ classification. Where it is not obvious, it is an open decision (see the end).
 | `dynamometer_vigour` | 27 trials | single | as vigour, plus the calibration | `setSeed` as vigour; `gateGripGame` **sends the page to `index.html`** if no calibration is found |
 | `dynamometer_max_strength` | 10 squeezes, retry loop | single | none | saves only at the end |
 | `acceptability_judgment` | 3 Likert items | single | none | **no saves at all** (the break-save test exists for this reason) |
-| `self_report` | 4 questionnaires (STAI 20, ARI 7, BIS 30, STAXI-2 57) with a Back button | **block** (4), but see open decision 2 | cursor position and `superseded` answers, rebuildable from data | saves every 5 items |
+| `self_report` | 4 questionnaires (STAI 20, ARI 7, BIS 30, STAXI-2 57) with a Back button | **block** (4; decision 2) | cursor position and `superseded` answers, rebuildable from data | saves every 5 items |
 
 Points from this inventory that change the plan:
 
@@ -481,7 +482,7 @@ task has a resume contract (`isModuleResumable`). Where the build departs from C
   info), `skips` (element, reason, what) and `hides`. Every row of a module run has
   `segment`. The record's top-level `device_info` stays the first segment's.
 - **Legacy (C8).** The squirrel game's `window.last_state` slicing is gone. `resumption.js`
-  stays until the card-choosing tasks (Module 2) have contracts.
+  went with Module 2 (below).
 - **Tests (D4-D6).** `validation/playwright/data-resumption.spec.js` interrupts Module 1
   in data-only simulation:
   - the squirrel game back within 30 s continues at the next trial; after 30 s it is
@@ -505,6 +506,90 @@ task has a resume contract (`isModuleResumable`). Where the build departs from C
 
   Each checks that there is one record, no trial is repeated, indices are distinct and
   `segment` is set.
+
+### Module 2, as built
+
+Module 2, with the grip and without it, is resumable, as is the grip-only `dynamometer`
+module. Where the build departs from C1-C8, or from Module 1:
+
+- **Units.**
+  - Block tasks carry on at their next block whatever the gap: the card game (`PILT`, 15
+    blocks) and its last round (`post_PILT_test`, 5 blocks: the Pavlovian block, then the
+    four learned ones). Each block is a node of its own, skipped on resume by a
+    `conditional_function`. Rows carry `n_blocks` (PILT), or `test_block` and
+    `n_test_blocks` (the test, whose own `block` ids are mixed: "pavlovian", then 1-4), so
+    a plan knows the last block without the sequence.
+  - Single-block tasks follow the 30 s rule: the lottery, the piggy-bank games (vigour,
+    PIT, and both with the grip) and the piggy-bank choices (`vigour_test`). Each trial
+    carries its place in the task's fixed list (`prepilt_trial`, `trial_number`,
+    `pit_trial_number`). A resumed task carries on after the furthest place reached, by
+    place and not by stimulus, because PIT repeats trials exactly. The module-level
+    counters these numbers came from are gone. So are the counts of rows across the
+    whole store that drove the vigour test's save, the test's confidence schedule and the
+    warm-up's retakes.
+  - Restart-or-done (decisions 9 and 10): the tapping warm-up, the grip speed test and
+    the grip strength test start again from their first screen. If they already had their
+    measurement, a new plan action, `complete`, marks them done (a `rest_of_element` skip,
+    reason `measured`) and the session goes on.
+- **Instructions (decision 1).** The card game's instructions, practice and quiz are one
+  node, skipped on resume. Interrupted on its instruction pages, the game starts again; in
+  its practice or quiz, it goes on to block 1. The other tasks skip their instructions
+  whenever they carry on. Vigour's instructions call `setSeed`, so on resume `Math.random`
+  is not reseeded. Only simulated taps depend on it.
+- **Carried state (C5).**
+  - The piggy-bank games' running totals (`total_presses`, `total_reward`) carry on from
+    the task's last row in the earlier segments, as its main trials begin.
+  - The grip calibration lives in `sessionStorage`, which a new tab does not have. A
+    contract may now have `restore({rows, config})`, run as a resumed sitting starts; the
+    speed test's puts the value back from its result row.
+  - `clearGripCalibration()` moved from build time to the start of the speed test, since
+    a resume builds every element again.
+- **Dependencies.** An element may name in `requires` the elements it needs
+  (`api/module-registry.js`): the grip games need the speed test, and the piggy-bank
+  choices need vigour (decision 11). As with a ratings element's task (decision 5), each
+  must have run to its end, or the element is skipped as `required_task_not_completed`.
+  The resume screen uses the same rule to say what comes next. `gateGripGame` still sends
+  the page to setup when no calibration is stored. A resumed sitting never reaches that:
+  a grip game runs only after a speed test that ran to its end, whose value `restore` put
+  back.
+- **Screen lock (decision 4).** The piggy-bank games are timed; the card game, its test,
+  the lottery, the choices and the grip tests are not. Once a piggy-bank game's main
+  trials have begun, a hide over 30 s skips the rest of it, and so what needs it (its
+  ratings; after vigour, the choices). Before that a long hide is only logged
+  (`cutShortOnLongHide`, `core/utils/module-run.js`).
+- **Simulation.** Module 2 now completes in jsPsych's data-only simulation, which it could
+  not before. `on_load` handlers that draw return early when nothing is displayed
+  (`simulatingWithoutDisplay`), and the grip tests return fixed simulated measurements.
+- **Fixes on the way.**
+  - PIT preloads the piggy bank's images itself instead of relying on vigour, which may
+    have been skipped or loaded before a reload.
+  - The post-learning test set its warning count under the wrong key
+    (`pilt_test_test_n_warnings`), so the count it kept went to NaN. It now starts at 0.
+  - Its confidence schedule counted every `*_test` row, the vigour test's included. It
+    now counts its own, so it no longer depends on what ran before. In Module 2 the
+    questions move from after trials 2, 6, 10, ... to after 3, 7, 11, ...; still 19 in
+    all (kept on 2026-12-21).
+  - A trial cut off on an instruction page in an earlier segment no longer counts as a
+    main trial begun (`singleUnitPlan`). A game interrupted there twice starts again
+    instead of skipping its instructions.
+- **Legacy (C8).** `core/utils/resumption.js` is gone, with every registry
+  `resumptionRules` and the `window.last_state` slicing in the lottery and the shipping
+  game (`control`). The RELMED `postToParent` state messages remain.
+- **Tests.** `validation/unit/resume-plan-module-2.test.js` covers each Module 2 plan and
+  dependency. `validation/playwright/data-resumption-module-2.spec.js` interrupts Module 2
+  in data-only simulation:
+  - the lottery and vigour back within 30 s carry on at their next trial, vigour with its
+    totals intact; vigour after 30 s is skipped with its ratings and the choices;
+  - a PIT trial cut off is not shown again, though an identical later trial is;
+  - a long hide in vigour skips the rest of it;
+  - the card game and its last round carry on at their next block;
+  - the tapping warm-up starts again until measured and counts as done after;
+  - the grip games run after a speed test measured before the interruption, in a new
+    tab; the strength test interrupted mid-way starts again.
+
+  The harness is shared with Module 1's spec (`validation/playwright/support/resumption.js`).
+  Its new `tamper` hook changes a row before the app records it; the simulation taps
+  nothing, so it gives vigour's first segment the presses its totals must carry.
 
 ## Phase D: tests
 
@@ -559,16 +644,26 @@ Decided on 2026-12-15 (the six Module 1 needs, plus 6, which A2 settled):
    shown in block 1 (24 per session, none reused), so it is a fresh start: an
    interruption in block 1 resumes at block 2, and one in block 2 ends the task.
 
-Still open, needed only for later modules:
+Decided on 2026-12-16, for Module 2 and the Questionnaires module:
 
-2. **Questionnaires.** Rule 3 would skip the rest of STAXI-2 after a 31 s gap. Items
-   have no learning dynamics. Recommendation: for `self_report` resume at the next
-   unanswered item whatever the gap.
-9. **Calibration tasks** (`dynamometer_calibration`, `max_press_test`). These measure
-   rather than teach, and calibration already repeats until it succeeds. If calibration
-   is interrupted before a value is stored, rule 1 would skip it and, through the
-   dependency, grip vigour too. Recommendation: allow calibration to restart from its
-   connect screen, as an explicit exception to rule 1.
+2. **Questionnaires.** *Decided:* each questionnaire is a block. An interruption inside
+   one skips its remaining items and resumes at the next questionnaire, whatever the
+   gap; one inside STAXI-2, the last, ends the task.
+9. **Calibration tasks** (`dynamometer_calibration`, `max_press_test`). *Decided:*
+   restart. A calibration interrupted before it stored a value runs again from its
+   first screen (the grip's connect screen), an explicit exception to rule 1: it
+   measures rather than teaches, and already repeats until it succeeds. One that stored
+   its value counts as done.
+
+Decided by default on 2026-12-21, while building Module 2; each is one line to change:
+
+10. **Max strength** (`dynamometer_max_strength`). *Decided:* as decision 9. Interrupted
+    before its result, it starts again from its connect screen; once its ten squeezes
+    gave a result, it counts as done (`tasks/dynamometer-calibration/resume.js`).
+11. **The piggy-bank choices after vigour was cut short** (`vigour_test`). *Decided:*
+    skip them, as with ratings (decision 5). They ask which piggy bank the participant
+    would rather play next time, which presumes they played them all
+    (`requires: ["vigour"]` in `api/module-registry.js`).
 
 ## Fixes worth making now, regardless of the plan
 

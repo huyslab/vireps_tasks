@@ -236,7 +236,8 @@ const testTrial = (settings) => {
 
                     // Track deadline warnings for this specific test
                     if (data.response_deadline_warning) {
-                        const up_to_now = parseInt(jsPsych.data.get().last(1).select(`${settings.task_name}_n_warnings`).values);
+                        const counted = parseInt(jsPsych.data.get().last(1).select(`${settings.task_name}_n_warnings`).values);
+                        const up_to_now = isNaN(counted) ? 0 : counted;
                         jsPsych.data.addProperties({
                             [`${settings.task_name}_n_warnings`]: up_to_now + 1
                         });
@@ -273,7 +274,11 @@ const testTrial = (settings) => {
                     // Only show confidence rating if response was made and it's time for rating
                     let missed = jsPsych.data.get().last(1).select("response").values[0] == null
     
-                    let n_trials = jsPsych.data.get().filterCustom((trial) => /^[a-zA-Z]+_test$/.test(trial.trialphase)).count()
+                    // This test's own trials only: other tests (the vigour test, say) may or
+                    // may not have run before it.
+                    let n_trials = jsPsych.data.get().filterCustom((trial) => (
+                        trial.trialphase === settings.task_name && trial.module_element === settings.module_element
+                    )).count()
 
                     return !missed && ((n_trials % settings.test_confidence_every) === (settings.test_confidence_every - 1))
                 }
@@ -435,13 +440,20 @@ function buildPostLearningTest(structure, settings = {test_confidence_every: 4})
         }
     ];
 
-    // Add each test block to timeline
+    // Add each test block to timeline. The blocks' own ids are mixed (the Pavlovian block is
+    // "pavlovian"), so each row also carries the block's place, test_block (1-n), and how
+    // many there are. Every row of the block carries them, confidence ratings included.
+    // Resumed after an interruption (resume.js), the test carries on at the start of block
+    // resume_from.block, skipping the blocks before it.
+    const resumeFrom = settings.resume_from ?? null;
     for (let i = 0; i < structure.length; i++) {
         test.push({
             timeline: [
                 testTrial(settings)
             ],
-            timeline_variables: structure[i]
+            timeline_variables: structure[i],
+            data: { test_block: i + 1, n_test_blocks: structure.length },
+            conditional_function: () => !resumeFrom || i + 1 >= resumeFrom.block
         });
     }
 
@@ -533,6 +545,7 @@ function interBlockStimulus(settings){
  */
 function buildCardChoosingTask(structure, insert_msg = true, settings = {task_name: "pilt"}) {
     let card_choosing_task = [];
+    const resumeFrom = settings.resume_from ?? null;
     
     for (let i = 0; i < structure.length; i++) {
 
@@ -584,6 +597,9 @@ function buildCardChoosingTask(structure, insert_msg = true, settings = {task_na
                     cardChoosingTrial(settings)
                 ],
                 timeline_variables: structure[i],
+                // How many blocks there are: resuming (resume.js) ends the task when the
+                // interrupted block was the last.
+                data: { n_blocks: structure.length },
                 // Set state tracking on block start
                 on_start: (i === (structure.length - 1)) ? () => {
                     // Handle last block specially
@@ -609,7 +625,12 @@ function buildCardChoosingTask(structure, insert_msg = true, settings = {task_na
             block.push(interBlockMsg(settings));
         }
 
-        card_choosing_task = card_choosing_task.concat(block)
+        // One node per block. Resumed after an interruption (resume.js), the task carries on
+        // at the start of resume_from.block, skipping the blocks before it.
+        card_choosing_task.push({
+            timeline: block,
+            conditional_function: () => !resumeFrom || !isValidNumber(block_number) || block_number >= resumeFrom.block
+        });
     }
 
     console.log(`Built card choosing task with ${card_choosing_task.length} trials.`);

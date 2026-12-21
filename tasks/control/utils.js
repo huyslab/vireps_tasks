@@ -495,12 +495,6 @@ export function createCoreControlTimeline(settings) {
     controlTimeline.push(...controlRewardTimeline);
   }
 
-  // Resume from last completed trial if applicable
-  if (typeof window.last_state !== "undefined" && window.last_state.includes("control_trial_")) {
-    const last_trial = parseInt(window.last_state.split("_")[2]);
-    controlTimeline = controlTimeline.slice(last_trial);
-  }
-
   return controlTimeline;
 }
 

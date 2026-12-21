@@ -2,33 +2,43 @@
 // This module defines a registry for tasks in the API, allowing for easy management and execution of tasks.
 
 import { computeRelativeCardChoosingBonus, createCardChoosingTimeline, createPostLearningTestTimeline } from '@tasks/card-choosing/index.js';
+import { planPILTResume, planPostLearningTestResume } from '@tasks/card-choosing/resume.js';
 import { createGoNoGoTimeline, computeRelativeGoNoGoBonus, GO_NO_GO_RESUME, goNoGoLongHide } from '@tasks/go-no-go/index.js';
 import { planGoNoGoResume } from '@tasks/go-no-go/resume.js';
 import { createDelayDiscountingTimeline } from '@tasks/delay-discounting/index.js';
 import { createMaxPressTimeline } from '@tasks/max-press-test/task.js';
+import { planMaxPressResume } from '@tasks/max-press-test/resume.js';
 import {
   cleanUpVigourDemo,
   createVigourTimeline,
+  VIGOUR_RESUME,
+  PIT_RESUME,
   computeRelativePiggyTasksBonus,
   createPITTimeline,
-  createVigourTestTimeline
+  createVigourTestTimeline,
+  VIGOUR_TEST_RESUME
 } from '@tasks/piggy-banks/index.js';
 import { createPavlovianLotteryTimeline } from '@tasks/pavlovian-lottery/task.js';
+import { planLotteryResume } from '@tasks/pavlovian-lottery/resume.js';
 import { createControlTimeline, computeRelativeControlBonus } from '@tasks/control/index.js';
 import { createOpenTextTimeline } from '@tasks/open-text/index.js';
 import {
+  CALIBRATION_RESUME,
   cleanUpDynamometerCalibrationDemo,
   createDynamometerCalibrationTimeline
 } from '@tasks/dynamometer-calibration/task.js';
 import {
   cleanUpDynamometerMaxStrengthDemo,
-  createDynamometerMaxStrengthTimeline
+  createDynamometerMaxStrengthTimeline,
+  MAX_STRENGTH_RESUME
 } from '@tasks/dynamometer-calibration/max-strength.js';
 import {
   cleanUpDynamometerPITDemo,
   cleanUpDynamometerVigourDemo,
   createDynamometerVigourTimeline,
-  createDynamometerPITTimeline
+  createDynamometerPITTimeline,
+  GRIP_PIT_RESUME,
+  GRIP_VIGOUR_RESUME
 } from '@tasks/piggy-banks-dynamometer/index.js';
 import { computeRelativePiggyTasksBonus as computeDynBonus } from '@tasks/piggy-banks/utils.js';
 import { createReversalTimeline, computeRelativeReversalBonus, reversalResumeReminder } from '@tasks/reversal/index.js';
@@ -42,6 +52,11 @@ export const TaskRegistry = {
     name: 'PILT',
     description: 'A task measuring probabilistic instrumental learning in a card choosing scenario',
     createTimeline: createCardChoosingTimeline,
+    resume: {
+      unit: 'block',
+      plan: planPILTResume,
+      game: 'card choosing game'
+    },
     computeBonus: computeRelativeCardChoosingBonus,
     defaultConfig: {
         task_name: "pilt",
@@ -63,15 +78,6 @@ export const TaskRegistry = {
     },
     requirements: {
       css: ['@tasks/card-choosing/styles.css'],
-    },
-    resumptionRules: {
-        enabled: true,
-        granularity: 'block', // or 'trial' for finer control
-        statePattern: (taskName) => `${taskName}_block_(\\d+)_start`,
-        extractProgress: (lastState, taskName) => {
-            const match = lastState.match(new RegExp(`${taskName}_block_(\\d+)_start`));
-            return match ? parseInt(match[1]) : 0;
-        }
     },
     configOptions: {
         task_name: "The name of the task being tested. Default is 'pilt'.",
@@ -109,15 +115,6 @@ export const TaskRegistry = {
     requirements: {
       css: ['@tasks/card-choosing/styles.css'],
     },
-    resumptionRules: {
-        enabled: true,
-        granularity: 'block', // or 'trial' for finer control
-        statePattern: (taskName) => `${taskName}_block_(\\d+)_start`,
-        extractProgress: (lastState, taskName) => {
-            const match = lastState.match(new RegExp(`${taskName}_block_(\\d+)_start`));
-            return match ? parseInt(match[1]) : 0;
-        }
-    },
     configOptions: {
         task_name: "The name of the task being tested. Default is 'pilt'.",
         n_choices: "Number of choice options presented. Default is 2.",
@@ -133,6 +130,11 @@ export const TaskRegistry = {
     name: 'Post PILT Test',
     description: 'A test phase that evaluates learning performance in notional extinction after completing the PILT task',
     createTimeline: createPostLearningTestTimeline,
+    resume: {
+      unit: 'block',
+      plan: planPostLearningTestResume,
+      game: 'last round of the card game'
+    },
     defaultConfig: {
         task_name: "pilt_test",
         test_confidence_every: 4,
@@ -148,9 +150,6 @@ export const TaskRegistry = {
       wk4: '@tasks/card-choosing/sequences/PILT-test/trial1_wk4.js',
       wk24: '@tasks/card-choosing/sequences/PILT-test/trial1_wk24.js',
       wk28: '@tasks/card-choosing/sequences/PILT-test/trial1_wk28.js',
-    },
-    resumptionRules: {
-      enabled: true
     },
     configOptions: {
         task_name: "The name of the test phase - can be 'pilt_test' or 'wm_test'. Default is 'pilt_test'.",
@@ -179,9 +178,6 @@ export const TaskRegistry = {
       wk24: '@tasks/card-choosing/sequences/WM-test/trial1_wk24.js',
       wk28: '@tasks/card-choosing/sequences/WM-test/trial1_wk28.js',
     },
-    resumptionRules: {
-      enabled: true
-    },
     configOptions: {
         task_name: "The name of the test phase - can be 'pilt_test' or 'wm_test'. Default is 'wm_test'.",
         test_confidence_every: "How often (in trials) to elicit confidence ratings in the test phase. Default is every 4 trials.",
@@ -193,15 +189,13 @@ export const TaskRegistry = {
     name: 'Vigour Test',
     description: 'A test of knowledge of the stimulus-reward contingencies in the vigour task',
     createTimeline: createVigourTestTimeline,
+    resume: VIGOUR_TEST_RESUME,
     computeBonus: () => 0, // No bonus computation for this task
     defaultConfig: {
       preferredOrientation: "landscape",
     },
     requirements: {
       css: ['@tasks/piggy-banks/styles.css'],
-    },
-    resumptionRules: {
-      enabled: true
     },
     configOptions: {
       preferredOrientation: "Preferred device orientation on phones ('portrait' or 'landscape'). Default is 'landscape': the two piggy banks being compared sit side by side, and each has to stay big enough to tap."
@@ -248,15 +242,6 @@ export const TaskRegistry = {
     },
     requirements: {
       css: ['@tasks/go-no-go/styles.css'],
-    },
-    resumptionRules: {
-      enabled: true,
-      granularity: 'block',
-      statePattern: (taskName) => `${taskName}_block_(\\d+)_start`,
-      extractProgress: (lastState, taskName) => {
-        const match = lastState.match(new RegExp(`${taskName}_block_(\\d+)_start`));
-        return match ? parseInt(match[1]) : 0;
-      }
     },
     configOptions: {
       task_name: "Name of the task as it appears in the bonus object. Default is 'go_no_go'.",
@@ -305,9 +290,6 @@ export const TaskRegistry = {
     requirements: {
       css: ['@tasks/reversal/styles.css'],
     },
-    resumptionRules: {
-        enabled: true
-    },
     configOptions: {
         task_name: "The name of the task as it would appear in the bonus object. Default is 'reversal'.",
         n_trials: "Total number of trials in the reversal task. Default is 150.",
@@ -328,9 +310,6 @@ export const TaskRegistry = {
     requirements: {
       css: ['@tasks/delay-discounting/styles.css'],
     },
-    resumptionRules: {
-        enabled: true,
-    },
     configOptions: {
         default_response_deadline: "Default response deadline in milliseconds. Default is 4000 (4 seconds).",
         long_response_deadline: "Extended response deadline in milliseconds for trials where no deadline warning is displayed. This allows a softer regime for participant populations who need it. Default is 6000 (6 seconds)."
@@ -340,6 +319,7 @@ export const TaskRegistry = {
     name: 'Vigour Task',
     description: 'A task measuring instrumental action vigour as a function of reward rate',
     createTimeline: createVigourTimeline,
+    resume: VIGOUR_RESUME,
     onDemoSkip: cleanUpVigourDemo,
     computeBonus: () => computeRelativePiggyTasksBonus('vigour_trial'), 
     defaultConfig: {
@@ -353,14 +333,12 @@ export const TaskRegistry = {
     requirements: {
       css: ['@tasks/piggy-banks/styles.css'],
     },
-    resumptionRules: {
-        enabled: true,
-    }
   },
   PIT: {
     name: 'Pavlovian-Instrumental Transfer Task',
     description: 'A task measuring instrumental action vigour in notional extinction, as a function of instrumental reward rate and Pavlovian cues',
     createTimeline: createPITTimeline,
+    resume: PIT_RESUME,
     computeBonus: () => computeRelativePiggyTasksBonus('pit_trial'),
     defaultConfig: {
       task_name: "PIT",
@@ -373,9 +351,6 @@ export const TaskRegistry = {
     requirements: {
       css: ['@tasks/piggy-banks/styles.css'],
     },
-    resumptionRules: {
-        enabled: true,
-    }
   },
   control: {
     name: 'Control Task',
@@ -393,9 +368,6 @@ export const TaskRegistry = {
     requirements: {
       css: ['@tasks/control/styles.css'],
     },
-    resumptionRules: {
-        enabled: true,
-    },
     configOptions: {
         session: "Session identifier to govern session-specific behaviour and select stimuli. Default is 'wk0'.",
         max_instruction_fails: "Maximum number of instruction quiz failures allowed before continuing to the task. Default is 3.",
@@ -409,6 +381,11 @@ export const TaskRegistry = {
     name: 'Max Tap Test',
     description: 'A test of maximum tapping speed, calibrating the piggy-bank tasks',
     createTimeline: createMaxPressTimeline,
+    resume: {
+      unit: 'single',
+      plan: planMaxPressResume,
+      game: 'tapping warm-up'
+    },
     computeBonus: () => 0, // No bonus computation for this task
     defaultConfig: {
       duration: 7000,  
@@ -425,14 +402,16 @@ export const TaskRegistry = {
     requirements: {
       css: ['@tasks/max-press-test/styles.css'],
     },
-    resumptionRules: {
-        enabled: true,
-    }
   },
   pavlovian_lottery: {
     name: 'Pavlovian Conditioning Lottery',
     description: 'A lottery task for conditioning Pavlovian associations between visual cues and monetary rewards',
     createTimeline: createPavlovianLotteryTimeline,
+    resume: {
+      unit: 'single',
+      plan: planLotteryResume,
+      game: 'lottery'
+    },
     computeBonus: () => 0, // No bonus computation for this task
     defaultConfig: {
       initial_movement_delay: 50,
@@ -454,9 +433,6 @@ export const TaskRegistry = {
     requirements: {
       css: ['@tasks/pavlovian-lottery/styles.css'],
     },
-    resumptionRules: {
-        enabled: true,
-    }
   },
   open_text: {
     name: 'Open Text Questions',
@@ -490,9 +466,6 @@ export const TaskRegistry = {
     requirements: {
       css: ['@tasks/open-text/styles.css'],
     },
-    resumptionRules: {
-        enabled: true,
-    }
   },
   acceptability_judgment: {
     name: 'Acceptability Judgment',
@@ -517,9 +490,6 @@ export const TaskRegistry = {
       // Shares the questionnaire block's one-item-per-screen component, and so its styles.
       css: ['@tasks/self-report/styles.css'],
     },
-    resumptionRules: {
-        enabled: false,
-    }
   },
   self_report: {
     name: 'Self-Report Questionnaires',
@@ -541,10 +511,6 @@ export const TaskRegistry = {
     requirements: {
       css: ['@tasks/self-report/styles.css']
     },
-    resumptionRules: {
-      // Resuming by task would skip unanswered items and leave incomplete scales.
-      enabled: false
-    },
     /**
      * READING THE DATA. Each questionnaire runs as a loop with a cursor rather than a
      * flat list of trials, because a participant can step back and change an answer.
@@ -564,6 +530,7 @@ export const TaskRegistry = {
     name: 'Dynamometer Maximum Squeeze Rate Test',
     description: 'Measures maximum quick-squeeze rate and median squeeze force using the Vernier Go Direct Hand Dynamometer over Bluetooth',
     createTimeline: createDynamometerCalibrationTimeline,
+    resume: CALIBRATION_RESUME,
     onDemoSkip: cleanUpDynamometerCalibrationDemo,
     computeBonus: () => 0,
     defaultConfig: {
@@ -575,7 +542,6 @@ export const TaskRegistry = {
     requirements: {
       css: ['@tasks/dynamometer-calibration/styles.css']
     },
-    resumptionRules: { enabled: false },
     configOptions: {
       disconnectOnFinish: 'Whether to disconnect the dynamometer after calibration. Default is true; the combined dynamometer module sets this to false so vigour can reuse the connection.',
       squeezeWaitTimeoutMs: 'How long in milliseconds to wait for the first quick squeeze before reconnecting the dynamometer. Default is 30000.',
@@ -587,16 +553,17 @@ export const TaskRegistry = {
     name: 'Dynamometer Maximum Strength Test',
     description: 'Ten maximal grip squeezes after the effort tasks',
     createTimeline: createDynamometerMaxStrengthTimeline,
+    resume: MAX_STRENGTH_RESUME,
     onDemoSkip: cleanUpDynamometerMaxStrengthDemo,
     computeBonus: () => 0,
     defaultConfig: { disconnectOnFinish: true },
     requirements: { css: ['@tasks/dynamometer-calibration/styles.css'] },
-    resumptionRules: { enabled: false }
   },
   dynamometer_vigour: {
     name: 'Dynamometer Vigour Task',
     description: 'Piggy-bank vigour task driven by hand dynamometer squeezes instead of screen taps',
     createTimeline: createDynamometerVigourTimeline,
+    resume: GRIP_VIGOUR_RESUME,
     onDemoSkip: cleanUpDynamometerVigourDemo,
     computeBonus: () => computeDynBonus('dynamometer_vigour_trial', 5),
     defaultConfig: {
@@ -607,7 +574,6 @@ export const TaskRegistry = {
     requirements: {
       css: ['@tasks/piggy-banks/styles.css']
     },
-    resumptionRules: { enabled: true },
     configOptions: {
       disconnectOnFinish: 'Whether to disconnect the dynamometer after the task. Default is true.',
       preferredOrientation: "Preferred device orientation ('portrait' or 'landscape'). Default is 'portrait', matching the standard vigour task."
@@ -617,6 +583,7 @@ export const TaskRegistry = {
     name: 'Dynamometer Pavlovian-Instrumental Transfer Task',
     description: 'PIT task driven by hand dynamometer squeezes instead of screen taps',
     createTimeline: createDynamometerPITTimeline,
+    resume: GRIP_PIT_RESUME,
     onDemoSkip: cleanUpDynamometerPITDemo,
     computeBonus: () => computeDynBonus('dynamometer_pit_trial', 5),
     defaultConfig: {
@@ -627,7 +594,6 @@ export const TaskRegistry = {
     requirements: {
       css: ['@tasks/piggy-banks/styles.css']
     },
-    resumptionRules: { enabled: true },
     configOptions: {
       disconnectOnFinish: 'Whether to disconnect the dynamometer after the task. Default is true.',
       preferredOrientation: "Preferred device orientation ('portrait' or 'landscape'). Default is 'portrait', matching the standard PIT task."

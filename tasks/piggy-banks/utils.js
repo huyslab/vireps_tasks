@@ -126,8 +126,21 @@ function computeRelativePiggyTasksBonus(trialphase, maxResponsesPerSecond = 10) 
     };
 };
 
+/**
+ * The last row of `trialphase` this task element recorded: on resume, its running totals
+ * carry on from it (plan, phase C). Rows restored from earlier segments count.
+ * @param {string} trialphase
+ * @param {Object} settings - The task's settings (module_element, in a module run).
+ * @returns {Object|undefined}
+ */
+const lastTaskRow = (trialphase, settings) => jsPsych.data.get()
+    .filterCustom((row) => row.trialphase === trialphase && row.module_element === settings.module_element)
+    .values()
+    .at(-1);
+
 export {
     shakePiggy,
     updatePiggyTails,
-    computeRelativePiggyTasksBonus
+    computeRelativePiggyTasksBonus,
+    lastTaskRow
 }

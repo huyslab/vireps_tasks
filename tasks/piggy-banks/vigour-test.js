@@ -1,4 +1,6 @@
+import { simulatingWithoutDisplay } from '@utils/index.js';
 import { saveDataREDCap, updateState, kickOut, fullscreen_prompt, pressVerb, setupTapListener, cleanupTapListener, simulateTap, createPreloadTrial } from '@utils/index.js';
+import { planVigourTestResume } from './resume.js';
 
 // Trial plan for the vigour test task
 const POST_VIGOUR_PAIRS =
@@ -89,7 +91,8 @@ function updateDualPiggyTails(magnitude, ratio, side) {
 // Comparison trial
 let testTapListeners = [];
 
-const postVigourTrial = {
+// Built when the timeline is, as it reads jsPsych's timeline variables.
+const postVigourTrial = () => ({
   type: jsPsychHtmlKeyboardResponse,
   stimulus: function () {
     const pair = jsPsych.evaluateTimelineVariable('pair');
@@ -98,17 +101,18 @@ const postVigourTrial = {
   // Chosen by tapping a piggy bank; the arrow keys this used to read are not on
   // the study tablet, and the piggy banks were never tappable.
   choices: 'NO_KEYS',
-  data: function () {
-    const pair = jsPsych.evaluateTimelineVariable('pair');
-    return {
-      trialphase: 'vigour_test',
-      left_magnitude: pair.left.magnitude,
-      left_ratio: pair.left.ratio,
-      right_magnitude: pair.right.magnitude,
-      right_ratio: pair.right.ratio
-    };
+  // Static fields, so a trial cut off by an interruption is still identified (resume.js)
+  data: {
+    trialphase: 'vigour_test',
+    // The pair's place in POST_VIGOUR_PAIRS, 1-9
+    trial_number: jsPsych.timelineVariable('trial_number'),
+    left_magnitude: () => jsPsych.evaluateTimelineVariable('pair').left.magnitude,
+    left_ratio: () => jsPsych.evaluateTimelineVariable('pair').left.ratio,
+    right_magnitude: () => jsPsych.evaluateTimelineVariable('pair').right.magnitude,
+    right_ratio: () => jsPsych.evaluateTimelineVariable('pair').right.ratio
   },
   on_load: function () {
+    if (simulatingWithoutDisplay()) return;
     const pair = jsPsych.evaluateTimelineVariable('pair');
     updateDualPiggyTails(pair.left.magnitude, pair.left.ratio, "left");
     updateDualPiggyTails(pair.right.magnitude, pair.right.ratio, "right");
@@ -149,13 +153,12 @@ const postVigourTrial = {
       data.chosen_magnitude = pair.right.magnitude;
       data.chosen_ratio = pair.right.ratio;
     }
-    const n_trials = jsPsych.data.get().filter({ trialphase: "vigour_test" }).count()
-    if (n_trials % 9 == 0) {
+    if (data.trial_number === POST_VIGOUR_PAIRS.length) {
       saveDataREDCap();
     }
   },
   post_trial_gap: 400
-};
+});
 
 // Instructions for comparison task
 const postVigourInstructions = {
@@ -168,6 +171,7 @@ const postVigourInstructions = {
     <p>${pressVerb(true)} it to choose.</p>
   `,
   choices: ["I'm ready"],
+  data: { trialphase: 'vigour_test_instructions' },
   simulation_options: { data: { response: 0 } },
   post_trial_gap: 400,
   on_start: () => {
@@ -181,14 +185,24 @@ const postVigourInstructions = {
   }
 };
 
+/** Resuming the vigour test after an interruption (plan, phase C): a single block. */
+export const VIGOUR_TEST_RESUME = {
+  unit: 'single',
+  plan: planVigourTestResume,
+  game: 'piggy-bank choices',
+  reminder: () => `Pick the piggy bank you would rather play with next time. ${pressVerb(true)} it to choose.`
+};
+
 export function createVigourTestTimeline(settings) {
-  const postVigourTrials = [];
-  POST_VIGOUR_PAIRS.forEach(pair => {
-    postVigourTrials.push({
-      timeline: [kickOut(settings), fullscreen_prompt, postVigourTrial],
-      timeline_variables: [{ pair: pair }]
-    });
-  });
+  // Resumed after an interruption (resume.js): the instructions and the pairs before
+  // resume_from.next_trial are skipped. They stay in the timeline, so the rebuilt structure
+  // matches the original.
+  const resumeFrom = settings.resume_from ?? null;
+  const postVigourTrials = POST_VIGOUR_PAIRS.map((pair, index) => ({
+    timeline: [kickOut(settings), fullscreen_prompt, postVigourTrial()],
+    timeline_variables: [{ pair: pair, trial_number: index + 1 }],
+    conditional_function: () => !resumeFrom || index + 1 >= resumeFrom.next_trial
+  }));
 
   // Nothing earlier in the module is guaranteed to have loaded these.
   const preload = createPreloadTrial([
@@ -196,5 +210,9 @@ export function createVigourTestTimeline(settings) {
     './assets/images/piggy-banks/piggy-tail2.png'
   ], 'vigour_test');
 
-  return [preload, postVigourInstructions, ...postVigourTrials];
+  return [
+    preload,
+    { timeline: [postVigourInstructions], conditional_function: () => !resumeFrom },
+    ...postVigourTrials
+  ];
 }

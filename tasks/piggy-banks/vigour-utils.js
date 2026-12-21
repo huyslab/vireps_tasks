@@ -1,6 +1,7 @@
+import { simulatingWithoutDisplay } from '@utils/index.js';
 // Import functions 
 import { postToParent, saveDataREDCap, updateBonusState, updateState, showTemporaryWarning, kickOut, fullscreen_prompt , setupTapListener, cleanupTapListener, simulateTap } from '@utils/index.js';
-import { shakePiggy, updatePiggyTails} from "./utils.js";
+import { lastTaskRow, shakePiggy, updatePiggyTails} from "./utils.js";
 
 // Trial sequence for vigour task - each trial specifies piggy properties and duration
 const VIGOUR_TRIALS = [{ "magnitude": 1, "ratio": 1, "trialDuration": 6825 }, { "magnitude": 2, "ratio": 8, "trialDuration": 6956 }, { "magnitude": 1, "ratio": 16, "trialDuration": 7228 }, { "magnitude": 5, "ratio": 1, "trialDuration": 7221 }, { "magnitude": 5, "ratio": 16, "trialDuration": 7261 }, { "magnitude": 2, "ratio": 1, "trialDuration": 7386 }, { "magnitude": 1, "ratio": 8, "trialDuration": 7009 }, { "magnitude": 5, "ratio": 8, "trialDuration": 7376 }, { "magnitude": 2, "ratio": 16, "trialDuration": 6666 }, { "magnitude": 1, "ratio": 1, "trialDuration": 6962 }, { "magnitude": 2, "ratio": 8, "trialDuration": 6501 }, { "magnitude": 2, "ratio": 1, "trialDuration": 7236 }, { "magnitude": 5, "ratio": 1, "trialDuration": 7490 }, { "magnitude": 1, "ratio": 16, "trialDuration": 6902 }, { "magnitude": 1, "ratio": 8, "trialDuration": 6888 }, { "magnitude": 2, "ratio": 16, "trialDuration": 6891 }, { "magnitude": 5, "ratio": 8, "trialDuration": 6535 }, { "magnitude": 5, "ratio": 16, "trialDuration": 6652 }, { "magnitude": 1, "ratio": 8, "trialDuration": 6890 }, { "magnitude": 5, "ratio": 8, "trialDuration": 7452 }, { "magnitude": 5, "ratio": 16, "trialDuration": 6954 }, { "magnitude": 2, "ratio": 1, "trialDuration": 6827 }, { "magnitude": 5, "ratio": 1, "trialDuration": 6679 }, { "magnitude": 1, "ratio": 16, "trialDuration": 7199 }, { "magnitude": 2, "ratio": 16, "trialDuration": 7207 }, { "magnitude": 1, "ratio": 1, "trialDuration": 7145 }, { "magnitude": 2, "ratio": 8, "trialDuration": 7465 }, { "magnitude": 1, "ratio": 8, "trialDuration": 6870 }, { "magnitude": 5, "ratio": 8, "trialDuration": 6726 }, { "magnitude": 2, "ratio": 16, "trialDuration": 6688 }, { "magnitude": 2, "ratio": 8, "trialDuration": 6506 }, { "magnitude": 5, "ratio": 1, "trialDuration": 7044 }, { "magnitude": 2, "ratio": 1, "trialDuration": 7293 }, { "magnitude": 1, "ratio": 1, "trialDuration": 7182 }, { "magnitude": 1, "ratio": 16, "trialDuration": 6862 }, { "magnitude": 5, "ratio": 16, "trialDuration": 6985 }];
@@ -170,7 +171,6 @@ function generateTrialStimulus(magnitude, ratio) {
 }
 
 // Global trial tracking variables
-let vigourTrialCounter = 0;
 let fsChangeHandler = null;
 let vigourPointerHandler = null;
 let vigourTapListener = null;
@@ -196,6 +196,8 @@ function piggyBankTrial(settings) {
     save_timeline_variables: ["magnitude", "ratio"],
     data: {
       trialphase: 'vigour_trial',
+      // The trial's place in VIGOUR_TRIALS, 1-36 (resume.js)
+      trial_number: jsPsych.timelineVariable('trial_number'),
       trial_duration: jsPsych.timelineVariable('trialDuration'),
       // Trial-specific data functions
       responseTime: () => { return trialState.responseTime },
@@ -238,6 +240,7 @@ function piggyBankTrial(settings) {
       };
     },
     on_load: function () {
+      if (simulatingWithoutDisplay()) return;
       const magnitude = jsPsych.evaluateTimelineVariable('magnitude');
       const ratio = jsPsych.evaluateTimelineVariable('ratio');
 
@@ -351,11 +354,9 @@ function piggyBankTrial(settings) {
       vigourPiggyContainer = null;
       // Also clean up any lingering keyboard listeners from other trials
       jsPsych.pluginAPI.cancelAllKeyboardResponses();
-      vigourTrialCounter += 1;
-      data.trial_number = vigourTrialCounter;
-      
+
       // Save data at regular intervals and end of task
-      if (vigourTrialCounter % (VIGOUR_TRIALS.length / 3) == 0 || vigourTrialCounter == VIGOUR_TRIALS.length) {
+      if (data.trial_number % (VIGOUR_TRIALS.length / 3) == 0 || data.trial_number == VIGOUR_TRIALS.length) {
         saveDataREDCap();
         updateBonusState(settings);
       }
@@ -404,37 +405,42 @@ function piggyBankTrial(settings) {
  * @param {Object} settings - Configuration object containing task parameters
  * @returns {Array} Array of jsPsych timeline objects for all vigour trials
  */
+// The timeline holding the main trials: a long hide ends it (plan, decision 4).
+const VIGOUR_MAIN = 'vigour_main';
+
 function createVigourCoreTimeline(settings) {
-    let experimentTimeline = [];
-    // Create a timeline for each trial with kick-out and fullscreen checks
-    VIGOUR_TRIALS.forEach(trial => {
-        experimentTimeline.push({
-            timeline: [kickOut(settings), fullscreen_prompt, piggyBankTrial(settings)], 
-            timeline_variables: [trial]
-        });
-    });
+    // Resumed after an interruption (resume.js): the trials before resume_from.next_trial
+    // are skipped. They stay in the timeline, so the rebuilt structure matches the original.
+    const resumeFrom = settings.resume_from ?? null;
+    // A timeline for each trial with kick-out and fullscreen checks
+    const experimentTimeline = VIGOUR_TRIALS.map((trial, index) => ({
+        timeline: [kickOut(settings), fullscreen_prompt, piggyBankTrial(settings)],
+        timeline_variables: [{ ...trial, trial_number: index + 1 }],
+        conditional_function: () => !resumeFrom || index + 1 >= resumeFrom.next_trial
+    }));
 
-    // Add initialization callback to first trial
-    experimentTimeline[0]["on_timeline_start"] = () => {
-        updateState("no_resume_10_minutes");
-        updateState(`vigour_task_start`);
-        createPersistentCoinContainer();
-        // Reset task counters (vigourTrialCounter must also be reset so trial_number
-        // data is correct and the end-of-task save fires on every run, not just the first)
-        taskTotalReward = 0;
-        taskTotalPresses = 0;
-        vigourTrialCounter = 0;
-    };
-
-    // Add cleanup callback to last trial
-    experimentTimeline.at(-1)["on_timeline_finish"] = () => {
-        removePersistentCoinContainer();
-    };
-    
-    return experimentTimeline;
+    return [{
+        // Inside, so that the clean-up below still runs when a long hide ends the trials.
+        timeline: [{ timeline: experimentTimeline, name: VIGOUR_MAIN }],
+        on_timeline_start: () => {
+            if (!resumeFrom) {
+                updateState("no_resume_10_minutes");
+                updateState(`vigour_task_start`);
+            }
+            createPersistentCoinContainer();
+            // Running totals start at 0, or carry on from the trials earlier segments finished.
+            const last = resumeFrom ? lastTaskRow('vigour_trial', settings) : null;
+            taskTotalReward = last?.total_reward ?? 0;
+            taskTotalPresses = last?.total_presses ?? 0;
+        },
+        on_timeline_finish: () => {
+            removePersistentCoinContainer();
+        }
+    }];
 }
 
 export {
+  VIGOUR_MAIN,
   createVigourCoreTimeline,
   updatePersistentCoinContainer,
   observeResizing,

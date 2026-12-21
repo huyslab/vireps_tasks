@@ -399,10 +399,11 @@ const testInstructions = (task) => {
         },
         data: {trialphase: `post-${task}_test_instructions`},
         on_finish: () => {
+            // The count the test's trials keep (`${settings.task_name}_n_warnings`; task is
+            // the task name, e.g. pilt_test).
             jsPsych.data.addProperties({
-                [`${task}_test_n_warnings`]: 0
+                [`${task}_n_warnings`]: 0
             });
-            console.log(jsPsych.data.get().last(1).select(`${task}_test_n_warnings`).values)
         }
     }
 }

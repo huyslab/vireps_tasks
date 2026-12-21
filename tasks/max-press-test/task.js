@@ -12,6 +12,14 @@ function getDifferences(array) {
     }).slice(1); // remove first element if you don't want the 0/null
 }
 
+// The attempts of this run of the test. A run restarted after an interruption (plan, phase
+// C; decision 9) gets its own attempts, whatever an earlier segment recorded.
+let runStartIndex = -1;
+const attemptsThisRun = () => jsPsych.data.get()
+    .filterCustom((row) => row.trialphase === 'max_press_rate' && row.trial_index > runStartIndex)
+    .values();
+const lastAttempt = () => attemptsThisRun().at(-1);
+
 // Handles for whatever the live trial started, so on_finish can release them
 // however the trial ends (countdown expiry, or the trial being cut short).
 let maxPressTapListener = null;
@@ -147,6 +155,10 @@ const maxPressRateTrial = (settings) => {
             if (window.simulating) {
                 data.avgSpeed = 5.0;
             }
+            // Its row is not stored yet. The final attempt is the one the test keeps: fast
+            // enough, or the second (resume.js reads it).
+            data.attempt = attemptsThisRun().length + 1;
+            data.final_attempt = data.avgSpeed >= settings.minSpeed || data.attempt >= 2;
         }
     };
 }
@@ -187,7 +199,7 @@ const maxPressInstructions = {
 const maxPressFeedback = {
     type: jsPsychHtmlButtonResponse,
     stimulus: function() {
-        const avgSpeed = jsPsych.data.get().select("avgSpeed").values.reverse()[0];
+        const avgSpeed = lastAttempt().avgSpeed;
         return `
         <div id="instruction-container">
             <div id="instruction-text">
@@ -207,7 +219,7 @@ const maxPressRetakeMessage = (settings) => {
         timeline: [{
             type: jsPsychHtmlButtonResponse,
             stimulus: function () {
-                const avgSpeed = jsPsych.data.get().select("avgSpeed").values.reverse()[0];
+                const avgSpeed = lastAttempt().avgSpeed;
                 return `
             <div id="instruction-container">
                 <div id="instruction-text">
@@ -222,38 +234,31 @@ const maxPressRetakeMessage = (settings) => {
             post_trial_gap: 800,
             choices: ['Continue']
         }],
-        conditional_function: () => {
-            const avgSpeed = jsPsych.data.get().select("avgSpeed").values.reverse()[0];
-            const retakeCount = jsPsych.data.get().filter({trialphase: 'max_press_rate'}).count();
-            if (avgSpeed < settings.minSpeed && retakeCount < 2) {
-                return true;
-            } else {
-                return false;
-            }
-        }
+        conditional_function: () => !lastAttempt().final_attempt
     };
 }
 
 const maxPressRetakeLoop = (settings) => {
     return {
         timeline: [maxPressRateTrial(settings), maxPressRetakeMessage(settings)],
-        loop_function: (data) => {
-            const retakeCount = jsPsych.data.get().filter({trialphase: 'max_press_rate'}).count();
-            if (data.select('avgSpeed').values.reverse()[0] < settings.minSpeed && retakeCount < 2) {
-                return true;
-            } else {
-                updateState('max_press_rate_end');
-                return false;
-            }
+        loop_function: () => {
+            if (!lastAttempt().final_attempt) return true;
+            updateState('max_press_rate_end');
+            return false;
         }
     };
 }
 
 // Define the timeline
 export const createMaxPressTimeline = (settings) => {
-    return [
-        maxPressInstructions,
-        maxPressRetakeLoop(settings),
-        maxPressFeedback
-    ];
+    return [{
+        timeline: [
+            maxPressInstructions,
+            maxPressRetakeLoop(settings),
+            maxPressFeedback
+        ],
+        on_timeline_start: () => {
+            runStartIndex = jsPsych.data.get().last(1).values()[0]?.trial_index ?? -1;
+        }
+    }];
 };

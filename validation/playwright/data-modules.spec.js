@@ -101,7 +101,8 @@ test('dynamometer module calibrates before vigour and keeps the connection betwe
       name: 'dynamometer_calibration',
       config: { disconnectOnFinish: false },
     },
-    { type: 'task', name: 'dynamometer_vigour' },
+    // Skipped unless the calibration ran to its end (resume, api/module-registry.js).
+    { type: 'task', name: 'dynamometer_vigour', requires: ['dynamometer_calibration'] },
   ]);
 });
 
@@ -119,7 +120,8 @@ test('dynamometer PIT test module calibrates before PIT and keeps the connection
       name: 'dynamometer_calibration',
       config: { disconnectOnFinish: false },
     },
-    { type: 'task', name: 'dynamometer_PIT' },
+    // Skipped unless the calibration ran to its end (resume, api/module-registry.js).
+    { type: 'task', name: 'dynamometer_PIT', requires: ['dynamometer_calibration'] },
   ]);
 });
 
