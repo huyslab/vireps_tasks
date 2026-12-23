@@ -129,11 +129,13 @@ export function contentOf(record) {
 
 /**
  * Runs the first segment of the module at `moduleUrl` until a hook stops or holds it, waits
- * until the journal holds where it got to, and closes it.
+ * until the journal holds where it got to, and closes it. With `resuming`, it does so to a
+ * later segment: it resumes the sitting first, on a page whose URL has later=1 for the hooks.
  */
-export async function interrupt(context, moduleUrl) {
+export async function interrupt(context, moduleUrl, { resuming = false } = {}) {
     const page = await context.newPage();
-    await page.goto(`${moduleUrl}&test_stop=1`);
+    await page.goto(`${moduleUrl}&test_stop=1${resuming ? '&later=1' : ''}`);
+    if (resuming) await page.getByRole('button', { name: 'Resume' }).click();
     await page.waitForFunction(() => window.__stoppedAt !== undefined, null, { timeout: 120000 });
     const recordId = await page.evaluate(async () => {
         const { createREDCapRecordId } = await import('/core/utils/participant-id.js');

@@ -653,7 +653,8 @@
             const recorded = prepared.sitting.element_fingerprints?.[index];
             if (index !== null && plan.elements[index].action === 'continue'
                     && recorded && recorded !== run.fingerprints[index]) {
-                plan.elements[index] = { action: 'skip', reason: 'changed_since_interruption' };
+                const { cutOff } = plan.elements[index];
+                plan.elements[index] = { action: 'skip', reason: 'changed_since_interruption', ...(cutOff ? { cutOff } : {}) };
             }
             const segment = (prepared.progress?.segment ?? 1) + 1;
             startModuleRun({

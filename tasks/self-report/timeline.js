@@ -1,5 +1,6 @@
 import { saveDataREDCap, updateState } from '@utils/index.js';
 import { unitFinished, unitStarted } from '@utils/module-run.js';
+import { markSupersededAnswers } from '@utils/superseded-answers.js';
 import { getQuestionnaire } from './questionnaires.js';
 
 /**
@@ -99,30 +100,6 @@ function currentAnswer(questionnaireKey, itemId) {
 }
 
 /**
- * Marks every earlier answer to this item as superseded, so exactly one row per item
- * is live at any time.
- *
- * Corrections are kept rather than overwritten - the record of what the participant
- * first tapped is worth having - but only one of them is the answer, and analysis
- * should not have to infer which by timestamp. Take rows where navigation is
- * 'forward' and superseded is falsy, one per item_id.
- *
- * The replaced row was journalled and perhaps saved before this, without its mark. So the
- * new answer's row names what it replaced (`supersedes`), and a sitting rebuilt after an
- * interruption marks those rows again (core/utils/sitting-journal.js).
- */
-function supersedeEarlierAnswers(questionnaireKey, itemId, data) {
-    if (!itemId) return;
-    const replaced = jsPsych.data.get()
-        .filter({ trial_type: 'self-report-item', questionnaire: questionnaireKey, item_id: itemId })
-        .values()
-        .filter((row) => row.trial_index !== data.trial_index && row.navigation === 'forward' && !row.superseded);
-    if (replaced.length === 0) return;
-    replaced.forEach((row) => { row.superseded = true; });
-    data.supersedes = replaced.map((row) => row.trial_index);
-}
-
-/**
  * One questionnaire, as a loop over a single trial with an explicit cursor.
  *
  * jsPsych timelines only run forwards, so the sequence is held here instead: the
@@ -178,7 +155,12 @@ function questionnaireTimeline(questionnaire, settings, position, total) {
                 return;
             }
 
-            supersedeEarlierAnswers(questionnaire.key, screen.item_id, data);
+            // Corrections are kept rather than overwritten - the record of what the
+            // participant first tapped is worth having - but only one of them is the answer,
+            // and analysis should not have to infer which by timestamp. Take rows where
+            // navigation is 'forward' and superseded is falsy, one per item_id. This row is
+            // in jsPsych's data already.
+            if (screen.item_id) markSupersededAnswers(jsPsych.data.get().values());
             index += 1;
 
             // Save on the same cadence as before, counting screens completed rather than

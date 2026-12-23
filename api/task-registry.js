@@ -529,7 +529,6 @@ export const TaskRegistry = {
      *   navigation  'forward' for an answer, 'back' for a step backwards (response null)
      *   superseded  true on an answer that a later one replaced
      *   revisited   true when the screen already held an answer when it was shown
-     *   supersedes  on a correction, the trial_index of each answer it replaced
      *
      * questionnaire_number and n_questionnaires give a questionnaire's place in the task.
      * One interrupted partway (resumption_log, what: 'rest_of_block', block: its number)

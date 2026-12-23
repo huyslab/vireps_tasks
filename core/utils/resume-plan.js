@@ -18,8 +18,8 @@
  *   { action: 'continue', from, cutOff? }     - build the element with settings.resume_from;
  *                                               cutOff is the trial skipped because the
  *                                               interruption cut it off
- *   { action: 'skip', reason }                - the rest of the element is skipped
- *   { action: 'complete', reason }            - the element's work is done (a calibration
+ *   { action: 'skip', reason, cutOff? }       - the rest of the element is skipped
+ *   { action: 'complete', reason, cutOff? }   - the element's work is done (a calibration
  *                                               stored its value): what is left of it is
  *                                               not shown, and it counts as completed
  *
@@ -128,8 +128,9 @@ export function singleUnitPlan({ rows, inProgress, skipped = [], gapMs, isMain, 
     const cutOff = inProgress && isMain(inProgress) ? inProgress : null;
     const earlier = skipped.filter(isMain);
     if (finished.length === 0 && !cutOff && earlier.length === 0) return { action: 'restart' };
-    if (gapMs > RESUME_GAP_MS) return { action: 'skip', reason: 'gap_over_30s' };
-    return { action: 'continue', from: from(finished, cutOff, earlier), ...(cutOff ? { cutOff } : {}) };
+    const named = cutOff ? { cutOff } : {};
+    if (gapMs > RESUME_GAP_MS) return { action: 'skip', reason: 'gap_over_30s', ...named };
+    return { action: 'continue', from: from(finished, cutOff, earlier), ...named };
 }
 
 /**
@@ -175,13 +176,16 @@ export function blockUnitPlan({ rows, inProgress, skipped = [], unit = null, blo
     const counts = (row) => Number.isInteger(blockOf(row)) || isPreparation(row);
     const cutOff = inProgress && counts(inProgress) ? inProgress : null;
     const seen = [...rows, ...skipped, ...(cutOff ? [cutOff] : [])];
-    const carryOn = (from, more = {}) => ({ action: 'continue', from, ...more, ...(cutOff ? { cutOff } : {}) });
+    const named = cutOff ? { cutOff } : {};
+    const carryOn = (from, more = {}) => ({ action: 'continue', from, ...more, ...named });
     const begun = seen.map(blockOf).filter(Number.isInteger);
     if (begun.length > 0) {
         const last = Math.max(...begun);
         const finished = !(unit?.kind === 'block' && unit.block === last);
         if (last >= blockCount) {
-            return finished ? { action: 'complete', reason: 'last_block_finished' } : { action: 'skip', reason: 'last_block_interrupted' };
+            return finished
+                ? { action: 'complete', reason: 'last_block_finished', ...named }
+                : { action: 'skip', reason: 'last_block_interrupted', ...named };
         }
         return carryOn({ block: last + 1 }, finished ? {} : { blockCutShort: last });
     }

@@ -18,6 +18,7 @@ import {
  *     follows whatever the gap; in the last, the task ends there;
  *   - interrupted on its opening instructions it still runs, and on its completion screen
  *     nothing is cut short;
+ *   - interrupted again as it starts up, before the questions come up, it still carries on;
  *   - an answer corrected before the interruption stays corrected in the rebuilt data.
  *
  * The module's elements are: 0 start, 1 the questionnaires, 2 end. Its sets are STAI (20
@@ -94,13 +95,34 @@ test.describe('resuming the Questionnaires module', () => {
         expect(result.final.resumption_log.skips).toEqual([]);
     });
 
+    test('interrupted again before the questions came back up, it still carries on at set 2', async ({ context }) => {
+        // The resumed page dies after its first row, a startup screen outside any element.
+        const relay = await prepare(context, `return location.search.includes('later') || (row.trialphase === 'STAI' && count('STAI') === 3);`);
+        const { recordId } = await interrupt(context, QUESTIONNAIRES);
+        await interrupt(context, QUESTIONNAIRES, { resuming: true });
+        const result = await resume(context, relay, 'the questions carry on from set 2.', QUESTIONNAIRES);
+
+        expectSound(result, recordId);
+        expect(answered(result.rows)).toEqual({ ...ITEMS, STAI: 3 });
+        // The rest of set 1 is logged once, by the segment that skipped it.
+        expect(skipsOf(result.final, 'rest_of_block')).toEqual([
+            expect.objectContaining({ module_element: 1, block: 1, segment: 2 })
+        ]);
+    });
+
     test('interrupted partway through the last set, the rest is skipped and the module ends', async ({ context }) => {
-        const relay = await prepare(context, `return row.trialphase === 'STAXI2' && count('STAXI2') === 10;`);
+        // The page dies while the fourth STAXI-2 item is on screen, unanswered.
+        const relay = await prepare(context, { hold: `return trial.data?.trialphase === 'STAXI2' && count('STAXI2') === 3;` });
         const { recordId } = await interrupt(context, QUESTIONNAIRES);
         const result = await resume(context, relay, 'the rest of the questions are skipped, and the session goes on with the end screen.', QUESTIONNAIRES);
 
         expectSound(result, recordId);
-        expect(answered(result.rows)).toEqual({ ...ITEMS, STAXI2: 10 });
+        expect(answered(result.rows)).toEqual({ ...ITEMS, STAXI2: 3 });
+        // The item seen but not answered is named, as when the task carries on.
+        const fourth = await result.page.evaluate(async () => (await import('/tasks/self-report/questionnaires.js')).Questionnaires.STAXI2.items[3].id);
+        expect(skipsOf(result.final, 'trial_in_progress')).toEqual([
+            expect.objectContaining({ module_element: 1, trial: expect.objectContaining({ questionnaire_number: 4, item_id: fourth }) })
+        ]);
         expect(skipsOf(result.final, 'rest_of_element')).toEqual([
             expect.objectContaining({ module_element: 1, reason: 'last_block_interrupted' })
         ]);

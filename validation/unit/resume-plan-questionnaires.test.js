@@ -81,6 +81,12 @@ test('a questionnaire whose items were all answered is not cut short', () => {
 test('the last questionnaire interrupted partway ends the task', () => {
     const rows = [screen(1, 4, null), screen(2, 4, 'staxi_furious')];
     assert.deepEqual(decide({ rows, unit: running(4) }), { action: 'skip', reason: 'last_block_interrupted' });
+    // The item on screen is named here too.
+    const trial = started(3, 4, 'staxi_irritated');
+    assert.deepEqual(
+        decide({ rows, trial, unit: running(4) }),
+        { action: 'skip', reason: 'last_block_interrupted', cutOff: trial }
+    );
 });
 
 test('an item cut off in an earlier segment still counts its questionnaire as begun', () => {

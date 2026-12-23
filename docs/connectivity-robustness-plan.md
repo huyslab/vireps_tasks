@@ -622,16 +622,28 @@ whose four questionnaires are its blocks.
 - **Corrected answers.** A correction marks the earlier answer `superseded`, but only in
   memory: the journal, and any snapshot taken before, still held it unmarked. A sitting
   rebuilt after a crash could therefore show two live answers to one item, whether it was
-  resumed or only recovered (since 1.1.0). The correction's row now names what it replaced
-  (`supersedes`), and the rebuild marks those rows again (`markSuperseded`,
-  `core/utils/sitting-journal.js`).
+  resumed or only recovered (since 1.1.0). A rebuild now marks them again by the rule the
+  task itself uses: the latest forward answer to an item is the live one
+  (`markSupersededAnswers`, `core/utils/superseded-answers.js`). It needs only the rows, so
+  it also repairs a sitting an older release left on the tablet, if this one rebuilds it.
+- **Interrupted while starting up (all modules).** A resumed page runs its startup screens
+  before the interrupted element comes back up. It wrote a heartbeat with no element
+  running, so a page that stopped there lost its place: the next resume ran the whole task
+  again, repeating trials (since 1.2.0, Module 1 included). The heartbeat now names the
+  interrupted element until it comes back up (`pending`, `core/utils/module-run.js`).
+- **The trial cut off is always named (all modules).** It was logged as a
+  `trial_in_progress` skip only when the task carried on. It is now logged too when the
+  rest of the task is skipped, or the task counts as done.
 - **Resume screen.** A contract may now say that its `game` is a plural (`plural`) and what
   its blocks are called (`blockName`): "the questions carry on from set 3". The ratings,
   also "questions", use the plural too.
 - **Screen lock (decision 4).** Nothing here is timed, so a long hide is only logged.
 - **Tests.** `validation/unit/resume-plan-questionnaires.test.js` covers the plan.
   `validation/playwright/data-resumption-questionnaires.spec.js` interrupts the module on
-  each kind of screen, and crashes it after two corrections made by hand.
+  each kind of screen and while a resumed page starts up, and crashes it after two
+  corrections made by hand. `validation/unit/superseded-answers.test.js` covers the
+  latest-answer rule, and `data-sitting-journal.spec.js` a recovery of rows as older
+  releases stored them.
 
 ## Phase D: tests
 

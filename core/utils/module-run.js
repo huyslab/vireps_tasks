@@ -18,6 +18,8 @@ const state = {
     segment: 1,
     outcomes: {},
     element: null,
+    // The interrupted element of a resumed run, until it comes back up.
+    pending: null,
     unit: null,
     trial: null,
     cutShort: new Set(),
@@ -27,12 +29,16 @@ const state = {
     contracts: []
 };
 
-/** What the journal keeps about the run (resume-plan.js reads it back as `progress`). */
+/**
+ * What the journal keeps about the run (resume-plan.js reads it back as `progress`). A
+ * resumed page that stops while starting up has no element running yet; it names the pending
+ * one, so the next plan carries that on instead of running it from its start again.
+ */
 function moduleRunProgress() {
     return {
         segment: state.segment,
         outcomes: { ...state.outcomes },
-        element: state.element,
+        element: state.element ?? state.pending,
         unit: state.unit,
         trial: state.trial,
         log: JSON.parse(JSON.stringify(state.log))
@@ -58,6 +64,7 @@ function startModuleRun({ elements, contracts, segment = 1, outcomes = {}, log =
     state.segment = segment;
     state.outcomes = { ...outcomes };
     state.element = null;
+    state.pending = null;
     state.unit = null;
     state.trial = null;
     state.cutShort = new Set();
@@ -73,6 +80,7 @@ function moduleRunSegment() {
 
 function elementStarted(index) {
     state.element = index;
+    state.pending = null;
     state.unit = null;
     persist();
 }
@@ -97,50 +105,32 @@ function elementSkipped(index, reason) {
 /**
  * Applies a resume plan (resume-plan.js) to the run: the interrupted element, if skipped,
  * ended CUT_SHORT; if complete, it ended COMPLETED; if carried on, it opens with the
- * reminder screen, and the trial the interruption cut off is logged, so later plans never
- * show it either, as is the rest of a block it cut short.
+ * reminder screen, and the rest of a block it cut short is logged. The trial the
+ * interruption cut off is logged in every case, so it is on record and later plans never
+ * show it either. One still to come back up is pending until it does.
  * @param {{interrupted: number|null, elements: Array<Object>}} plan
  */
 function applyResumePlan(plan) {
+    const ended = { skip: OUTCOME.CUT_SHORT, complete: OUTCOME.COMPLETED };
     plan.elements.forEach((decision, index) => {
-        if (decision.action === 'skip' && !state.outcomes[index]) {
-            state.outcomes[index] = OUTCOME.CUT_SHORT;
-            logSkip({
-                module_element: index,
-                task: state.elements[index]?.name ?? null,
-                what: 'rest_of_element',
-                reason: decision.reason
-            });
+        const log = (details) => logSkip({
+            module_element: index,
+            task: state.elements[index]?.name ?? null,
+            ...details
+        });
+        if (decision.action in ended && !state.outcomes[index]) {
+            state.outcomes[index] = ended[decision.action];
+            log({ what: 'rest_of_element', reason: decision.reason });
         }
-        if (decision.action === 'complete' && !state.outcomes[index]) {
-            state.outcomes[index] = OUTCOME.COMPLETED;
-            logSkip({
-                module_element: index,
-                task: state.elements[index]?.name ?? null,
-                what: 'rest_of_element',
-                reason: decision.reason
-            });
-        }
+        if (decision.action === 'restart' || decision.action === 'continue') state.pending = index;
         if (decision.action === 'continue') {
             state.reminderFor = index;
             if (Number.isInteger(decision.blockCutShort)) {
-                logSkip({
-                    module_element: index,
-                    task: state.elements[index]?.name ?? null,
-                    what: 'rest_of_block',
-                    block: decision.blockCutShort,
-                    reason: 'interrupted'
-                });
+                log({ what: 'rest_of_block', block: decision.blockCutShort, reason: 'interrupted' });
             }
-            if (decision.cutOff) {
-                logSkip({
-                    module_element: index,
-                    task: state.elements[index]?.name ?? null,
-                    what: 'trial_in_progress',
-                    reason: 'cut_off_by_interruption',
-                    trial: decision.cutOff
-                });
-            }
+        }
+        if (decision.cutOff) {
+            log({ what: 'trial_in_progress', reason: 'cut_off_by_interruption', trial: decision.cutOff });
         }
     });
     persist();
