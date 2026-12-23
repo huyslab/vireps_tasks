@@ -1,3 +1,4 @@
+import { simulatingWithoutDisplay } from '@utils/index.js';
 import { updatePersistentCoinContainer, observeResizing, dropCoin } from './vigour-utils.js';
 import { shakePiggy } from './utils.js';
 import { updateState, pressVerb, setupTapListener, cleanupTapListener, simulateTap } from '@utils/index.js';
@@ -16,6 +17,7 @@ const instructionPage = {
   trial_duration: null,
   data: {trialphase: 'vigour_instructions'},
   on_load: function () {
+    if (simulatingWithoutDisplay()) return;
     updatePersistentCoinContainer();
     instructionResizeObserver = observeResizing('coin-container', updatePersistentCoinContainer);
 
@@ -204,6 +206,7 @@ const startConfirmation = {
     }
   },
   on_load: function () {
+    if (simulatingWithoutDisplay()) return;
     let confirmed = false;
 
     const finishOnce = function (response) {

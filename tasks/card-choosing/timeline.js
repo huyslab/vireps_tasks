@@ -13,9 +13,7 @@ import { PAV_TEST_JSON } from './sequences/trial1_pavlovian_test.js';
 import { 
   updateState,
   computeBestRest,
-  createPreloadTrial,
-  applyWithinTaskResumptionRules, 
-  getResumptionState
+  createPreloadTrial
 } from '@utils/index.js';
 
 // MAIN EXPORT FUNCTIONS
@@ -44,25 +42,15 @@ export function createCardChoosingTimeline(settings) {
     return timeline; // Return empty timeline for unknown task
   }
 
-  // Add instructions to timeline
-  timeline = timeline.concat(instructions);
+  // Add instructions to timeline. Resumed after an interruption (resume.js), the task skips
+  // them, with the practice and quiz among them, and the blocks before
+  // resume_from.block (buildCardChoosingTask). Skipped parts stay in the timeline, so the
+  // rebuilt structure matches the original (core/utils/resume-plan.js).
+  timeline.push({ timeline: [].concat(instructions), conditional_function: () => !settings.resume_from });
 
   // Compute best-rest outcomes for early stopping
   if (structure != null) {
     computeBestRest(structure);
-  }
-
-  // Apply resumption rules if enabled
-  const lastState = getResumptionState();
-  if (settings.__task?.resumptionRules?.enabled) {
-      structure = applyWithinTaskResumptionRules(
-          structure, 
-          lastState, 
-          settings.task_name, 
-          settings.__task.resumptionRules
-      );
-      
-      console.log(`Applied resumption rules. ${structure.length} blocks remaining.`);
   }
 
 
@@ -74,13 +62,18 @@ export function createCardChoosingTimeline(settings) {
       console.log("No blocks to add");
       timeline = [];
     } else {
-      // Set task start state tracking for first block
+      // Set task start state tracking for first block, once, as it begins, after the
+      // block's own start (it reports itself for resuming)
+      const first = task_blocks[0];
+      const startBlock = first["on_timeline_start"];
       if (settings.task_name === "pilt") {
-        task_blocks[0]["on_start"] = () => {
+        first["on_timeline_start"] = () => {
+          startBlock?.();
           updateState("pilt_task_start");
         };
       } else if (settings.task_name === "wm") {
-        task_blocks[0]["on_start"] = () => {
+        first["on_timeline_start"] = () => {
+          startBlock?.();
           if (!(["wk24", "wk28"].includes(settings.session))) {
             updateState("no_resume_10_minutes");
           }
@@ -140,7 +133,9 @@ export function createPostLearningTestTimeline(settings) {
 
   // Build test timeline if structure is valid
   if ((test_structure != null) && (test_structure.length == 1 || test_structure[1] != null)) {
-    timeline.push(testInstructions(settings.task_name));
+    // Resumed after an interruption (resume.js), the test skips its instructions and the
+    // blocks before resume_from.block (buildPostLearningTest).
+    timeline.push({ timeline: [testInstructions(settings.task_name)], conditional_function: () => !settings.resume_from });
     let test_blocks = buildPostLearningTest(test_structure, settings);
     // Set test start state tracking
     test_blocks[0]["on_start"] = () => {

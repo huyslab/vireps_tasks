@@ -1,3 +1,5 @@
+import { simulatingWithoutDisplay } from '@utils/index.js';
+import { planMaxStrengthResume } from './resume.js';
 import { cleanUpGripTask, createSqueezeTracker, releaseGrip, setForceCallback } from '@utils/dynamometer.js';
 import { makeConnectStep } from '@utils/grip-session.js';
 import { updateState } from '@utils/index.js';
@@ -32,6 +34,12 @@ function makeStrengthTrial(index) {
                 complete = false;
             },
             on_load: () => {
+                if (simulatingWithoutDisplay()) {
+                    // No squeezes arrive without a display: the visual simulation's peak.
+                    peak = 70 + index;
+                    complete = true;
+                    return;
+                }
                 let signalSeen = false;
                 const finish = () => {
                     if (complete) return;
@@ -127,6 +135,13 @@ function makeRetryPrompt() {
         conditional_function: () => needsRetry
     };
 }
+
+/** Resuming the strength test after an interruption (resume.js): restart, or done. */
+export const MAX_STRENGTH_RESUME = {
+    unit: 'single',
+    plan: planMaxStrengthResume,
+    game: 'grip strength test'
+};
 
 export function createDynamometerMaxStrengthTimeline(settings = {}) {
     needsRetry = false;

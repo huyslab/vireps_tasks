@@ -13,7 +13,7 @@ export * from './participant-id.js';
 export * from './participation-validation.js';
 export * from './setup.js';
 export * from './touch.js';
-export * from './resumption.js';
 export * from './quiz.js';
 export * from './wake-lock.js';
 export * from './progress-bar.js';
+export * from './simulation.js';

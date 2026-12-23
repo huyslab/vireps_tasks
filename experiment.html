@@ -392,7 +392,7 @@
             recordTrial,
             recoverInterruptedSittings
         } from './core/utils/sitting-journal.js';
-        import { OUTCOME, planResume, ratedElementOf } from './core/utils/resume-plan.js';
+        import { planResume, willRunAfterResume } from './core/utils/resume-plan.js';
         import { APP_VERSION } from './core/utils/app-version.js';
         import { applyResumePlan, startModuleRun, trialStarted } from './core/utils/module-run.js';
         import { showUploadStatus } from './core/utils/upload-status.js';
@@ -664,6 +664,14 @@
                 log: prepared.progress?.log ?? null
             });
             applyResumePlan(plan);
+            // Tasks put back what the page lost and later elements need (the grip
+            // calibration), from the rows each recorded (C5).
+            run.elements.forEach((element, i) => {
+                run.contracts[i]?.restore?.({
+                    rows: prepared.rows.filter((row) => row.module_element === i),
+                    config: element.config ?? {}
+                });
+            });
             window.clinicianEmail = prepared.sitting.clinician_email || window.clinicianEmail;
             window.__resumeContext = {
                 sitting: prepared.sitting,
@@ -700,21 +708,19 @@
         /** What tapping Resume now would do, in staff terms. */
         function describeResume(elements, plan) {
             const index = plan.interrupted;
-            // Ratings run only about a task that ran to its end (decision 5).
-            const willRun = (i) => {
-                if (plan.elements[i].action !== 'run') return false;
-                const rated = ratedElementOf(elements, i);
-                if (rated === null) return true;
-                const decision = plan.elements[rated];
-                return decision.action === 'done' ? decision.outcome === OUTCOME.COMPLETED : decision.action !== 'skip';
-            };
-            const next = plan.elements.findIndex((decision, i) => i > (index ?? -1) && willRun(i));
+            // Ratings, and tasks that need another (grip vigour, its calibration), run only
+            // after that task ran to its end (decision 5).
+            const next = plan.elements.findIndex((decision, i) => i > (index ?? -1) && willRunAfterResume(elements, plan.elements, i));
             const thenWhat = next >= 0 ? `the session goes on with ${elementLabel(elements[next])}` : 'the session ends';
             if (index === null) return `Tap Resume: ${thenWhat}.`;
             const decision = plan.elements[index];
             const label = elementLabel(elements[index]);
             if (decision.action === 'restart') return `Tap Resume: ${label} starts again from its first page.`;
             if (decision.action === 'skip') return `Tap Resume: the rest of ${label} is skipped, and ${thenWhat}.`;
+            if (decision.action === 'complete') {
+                const finished = decision.reason === 'measured' ? 'finished its measurement' : 'finished its last block';
+                return `Tap Resume: ${label} had already ${finished}, so ${thenWhat}.`;
+            }
             if (decision.from?.block) return `Tap Resume: ${label} carries on from block ${decision.from.block}.`;
             const step = decision.from?.next_item !== undefined ? 'question' : 'trial';
             return `Tap Resume: ${label} carries on from the next ${step}.`;

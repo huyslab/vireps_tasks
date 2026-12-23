@@ -1,5 +1,16 @@
 import { expect, test } from '@playwright/test';
-import { gunzipSync } from 'node:zlib';
+import {
+    backdateLastAlive,
+    contentOf,
+    count,
+    expectNoRepeats,
+    expectOneSitting,
+    interrupt as interruptModule,
+    prepare,
+    readHeartbeat,
+    resume as resumeModule,
+    showAfter
+} from './support/resumption.js';
 
 /**
  * Resuming Module 1 after an interruption (docs/connectivity-robustness-plan.md, phase C):
@@ -17,221 +28,22 @@ import { gunzipSync } from 'node:zlib';
  *   - a long hide during the people game skips the rest of the block it happened in;
  *   - the launcher shows the interrupted session, and closing it ends it.
  *
- * Module 1 runs through experiment.html in jsPsych's data-only simulation
- * (__simulationModeForTesting), with the real journal and outbox against a mocked relay. On
- * a page opened with test_stop=1, the hooks given to prepare() act: `stop` pauses after a
- * trial's row is written, `hold` leaves a starting trial unfinished, and `hide` hides the
- * page as a trial starts. Closing a stopped or held page is the interruption.
+ * Module 1 runs in jsPsych's data-only simulation, interrupted through the hooks of
+ * support/resumption.js.
  */
 
-const REDCAP_ENDPOINT = 'https://7vv2kgkas9.execute-api.eu-north-1.amazonaws.com/Prod/redcap';
 const MODULE_1 = '/experiment.html?participant_id=simulate_resume&session_number=1&module=module_1';
+const interrupt = (context) => interruptModule(context, MODULE_1);
+const resume = (context, relay, expected) => resumeModule(context, relay, expected, MODULE_1);
 
-/**
- * A collecting tablet with a working relay. On pages with test_stop=1, each hook is the body
- * of a function of (row, count) for stop and (trial, count) for the others, where
- * count(phase) is how many rows of that phase
- * this page wrote: `stop` pauses after the first row it accepts; `hold` leaves the first
- * trial it accepts unfinished, as if the page died during it; `hide` hides the page as a
- * trial it accepts starts, unless the page is hidden already. __stoppedAt is the trial index
- * where stop or hold acted; __hides counts the hides.
- */
-async function prepare(context, hooks) {
-    const bodies = typeof hooks === 'string' ? { stop: hooks } : hooks;
-    await context.addInitScript((bodies) => {
-        window.__redcapDeviceStatusForTesting = { approved: true, verified: true };
-        window.__forceOnlineRedcapForTesting = true;
-        // A page closed mid-send leaves its upload lease behind; short ones keep tests quick.
-        window.__redcapRetryDelayMsForTesting = 500;
-        window.__redcapInFlightLeaseMsForTesting = 1000;
-        window.__redcapDeviceSignerForTesting = async () => ({});
-        window.__simulationModeForTesting = 'data-only';
-        if (!window.location.search.includes('test_stop=1')) return;
-        const hook = (subject, body) => (body ? new Function(subject, 'count', body) : () => false);
-        const stop = hook('row', bodies.stop);
-        const hold = hook('trial', bodies.hold);
-        const hide = hook('trial', bodies.hide);
-        const counts = {};
-        const count = (phase) => counts[phase] ?? 0;
-        let holding = false;
-        let instance;
-        Object.defineProperty(window, 'jsPsych', {
-            configurable: true,
-            get: () => instance,
-            set(value) {
-                instance = value;
-                // jspsych.js first assigns a stub that explains the v7 migration.
-                if (!value?.options) return;
-                const onData = value.options.on_data_update;
-                value.options.on_data_update = (row) => {
-                    onData?.(row);
-                    counts[row.trialphase] = count(row.trialphase) + 1;
-                    if (window.__stoppedAt === undefined && stop(row, count)) {
-                        window.__stoppedAt = row.trial_index;
-                        value.pauseExperiment();
-                    }
-                };
-                const onStart = value.options.on_trial_start;
-                value.options.on_trial_start = (trial) => {
-                    onStart?.(trial);
-                    if (window.__stoppedAt === undefined && hold(trial, count)) {
-                        window.__stoppedAt = value.getProgress().current_trial_global;
-                        holding = true;
-                    }
-                    if (document.visibilityState !== 'hidden' && hide(trial, count)) {
-                        window.__hides = (window.__hides ?? 0) + 1;
-                        window.__hiddenAt = value.getProgress().current_trial_global;
-                        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
-                        document.dispatchEvent(new Event('visibilitychange'));
-                    }
-                };
-                const finishTrial = value.finishTrial.bind(value);
-                value.finishTrial = (data) => {
-                    if (!holding) finishTrial(data);
-                };
-            }
-        });
-    }, bodies);
-    const relay = { received: [] };
-    await context.route(REDCAP_ENDPOINT, async (route) => {
-        relay.received.push(route.request().postDataJSON()[0]);
-        await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
-    });
-    return relay;
-}
-
-/** The sitting's heartbeat: when it was last alive, and the progress it carried. */
-function readHeartbeat(page, recordId) {
-    return page.evaluate(async (id) => {
-        const db = await new Promise((resolve, reject) => {
-            const request = indexedDB.open('vireps_sitting_journal');
-            request.onsuccess = () => resolve(request.result);
-            request.onerror = () => reject(request.error);
-        });
-        const heartbeat = await new Promise((resolve, reject) => {
-            const read = db.transaction('heartbeats').objectStore('heartbeats').get(id);
-            read.onsuccess = () => resolve(read.result ?? null);
-            read.onerror = () => reject(read.error);
-        });
-        db.close();
-        return heartbeat;
-    }, recordId);
-}
-
-/** Shows a hidden page again, `ms` after it hid as far as the app can tell. */
-function showAfter(page, ms) {
-    return page.evaluate((ms) => {
-        const realNow = Date.now;
-        Date.now = () => realNow() + ms;
-        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
-        document.dispatchEvent(new Event('visibilitychange'));
-        Date.now = realNow;
-    }, ms);
-}
-
-/** The record's data, decompressed when the outbox sent it compressed. */
-function contentOf(record) {
-    const data = typeof record.data === 'string'
-        ? record.data
-        : gunzipSync(Buffer.from(record.data.content, 'base64')).toString('utf8');
-    const [content] = JSON.parse(data);
-    return { ...content, rows: JSON.parse(content.jspsych_data) };
-}
-
-/**
- * Runs the first segment until a hook stops or holds it, waits until the journal holds
- * where it got to, and closes it.
- */
-async function interrupt(context) {
-    const page = await context.newPage();
-    await page.goto(`${MODULE_1}&test_stop=1`);
-    await page.waitForFunction(() => window.__stoppedAt !== undefined, null, { timeout: 120000 });
-    const recordId = await page.evaluate(async () => {
-        const { createREDCapRecordId } = await import('/core/utils/participant-id.js');
-        return createREDCapRecordId(window.participantID, window.module_start_time);
-    });
-    const stoppedAt = await page.evaluate(() => window.__stoppedAt);
-    // A finished trial is in the journal's entries; a held one in the heartbeat's progress.
-    await expect.poll(async () => {
-        const heartbeat = await readHeartbeat(page, recordId);
-        if (heartbeat?.progress?.trial?.index === stoppedAt) return true;
-        return page.evaluate(async ({ id, index }) => {
-            const journal = await import('/core/utils/sitting-journal.js');
-            const { trials } = await journal.readJournal(id);
-            return trials.some((row) => row.trial_index === index);
-        }, { id: recordId, index: stoppedAt });
-    }).toBe(true);
-    const firstSegment = await page.evaluate(() => jsPsych.data.get().values().length);
-    await page.close();
-    return { recordId, firstSegment, stoppedAt };
-}
-
-/** Moves the sitting's last sign of life `ms` into the past (the page is already closed). */
-async function backdateLastAlive(context, recordId, ms) {
-    const page = await context.newPage();
-    await page.goto('/experiment.html?participant_id=invalid');
-    await page.evaluate(async ({ id, ms }) => {
-        const db = await new Promise((resolve, reject) => {
-            const request = indexedDB.open('vireps_sitting_journal');
-            request.onsuccess = () => resolve(request.result);
-            request.onerror = () => reject(request.error);
-        });
-        await new Promise((resolve, reject) => {
-            const store = db.transaction('heartbeats', 'readwrite').objectStore('heartbeats');
-            store.get(id).onsuccess = (event) => {
-                const heartbeat = event.target.result;
-                const put = store.put({ ...heartbeat, last_alive: Date.now() - ms });
-                put.onsuccess = resolve;
-                put.onerror = () => reject(put.error);
-            };
-        });
-        db.close();
-    }, { id: recordId, ms });
-    await page.close();
-}
-
-/** Opens the module again, checks the resume screen says `expected`, and resumes to the end. */
-async function resume(context, relay, expected) {
-    const page = await context.newPage();
-    await page.goto(MODULE_1);
-    const overlay = page.locator('#resume-overlay');
-    await expect(overlay).toBeVisible();
-    await expect(page.locator('#resume-message')).toContainText(expected);
-    const countdown = await page.locator('#resume-countdown').textContent();
-    await page.getByRole('button', { name: 'Resume' }).click();
-    await page.waitForFunction(() => window.__simulationDone === true, null, { timeout: 180000 });
-    await page.evaluate(async () => (await import('/core/utils/data-handling.js')).finalSave());
-    await expect.poll(() => relay.received.some((record) => record.module_completed === true), { timeout: 30000 }).toBe(true);
-    const rows = await page.evaluate(() => jsPsych.data.get().values());
-    const final = contentOf(relay.received.filter((record) => record.module_completed === true).at(-1));
-    return { page, rows, final, countdown, records: relay.received };
-}
-
-function expectOneSittingWithoutRepeats({ rows, final, records }, recordId) {
-    // One REDCap record for the whole sitting, whose final snapshot holds every row in
-    // memory (all but the end screen's own, written after the final save).
-    expect(new Set(records.map((record) => record.record_id))).toEqual(new Set([recordId]));
-    const lastSaved = final.rows.at(-1).trial_index;
-    expect(final.rows.map((row) => row.trial_index))
-        .toEqual(rows.filter((row) => row.trial_index <= lastSaved).map((row) => row.trial_index));
-    expect(rows.length - final.rows.length).toBeLessThanOrEqual(1);
-    // Every trial keeps its own index, and no reversal or people-game trial is shown twice.
-    expect(new Set(rows.map((row) => row.trial_index)).size).toBe(rows.length);
-    const reversal = rows.filter((row) => row.trialphase === 'reversal').map((row) => `${row.block}:${row.trial}`);
-    expect(new Set(reversal).size).toBe(reversal.length);
-    const gng = rows.filter((row) => row.trialphase === 'go_no_go').map((row) => `${row.block}:${row.trial}`);
-    expect(new Set(gng).size).toBe(gng.length);
-    // The log names every segment; every row says which it came from.
-    const segments = final.resumption_log.segments.map((segment) => segment.segment);
-    expect(segments).toEqual(segments.map((_, k) => k + 1));
-    expect(segments.length).toBeGreaterThanOrEqual(2);
-    const tagged = rows.filter((row) => row.module_element !== undefined);
-    expect(tagged.every((row) => segments.includes(row.segment))).toBe(true);
+function expectOneSittingWithoutRepeats(result, recordId) {
+    expectOneSitting(result, recordId);
+    // No reversal or people-game trial is shown twice.
+    expectNoRepeats(result.rows, 'reversal', (row) => `${row.block}:${row.trial}`);
+    expectNoRepeats(result.rows, 'go_no_go', (row) => `${row.block}:${row.trial}`);
 }
 
 const reversalKeys = (rows) => rows.filter((row) => row.trialphase === 'reversal').map((row) => `${row.block}:${row.trial}`);
-
-const count = (rows, fields) => rows.filter((row) => Object.entries(fields).every(([key, value]) => row[key] === value)).length;
 
 test.describe('resuming Module 1', () => {
     test.setTimeout(6 * 60 * 1000);

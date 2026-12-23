@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import {
     OUTCOME,
     planResume,
+    prerequisitesOf,
     ratedElementOf,
     structureFingerprint,
-    trialInProgress
+    trialInProgress,
+    willRunAfterResume
 } from '../../core/utils/resume-plan.js';
+import { ModuleRegistry } from '../../api/module-registry.js';
 import { planReversalResume } from '../../tasks/reversal/resume.js';
 import { GO_NO_GO_BLOCK_COUNT, planGoNoGoResume } from '../../tasks/go-no-go/resume.js';
 import { planAcceptabilityResume } from '../../tasks/acceptability-judgment/resume.js';
@@ -116,11 +119,16 @@ test('go/no-go carries on at the next block whatever the gap, and ends if the la
     const block1 = Array.from({ length: 30 }, (_, k) => row(3, { trialphase: 'go_no_go', block: 1, trial: k + 1 }));
     const outcomes = { 0: 'completed', 1: 'completed', 2: 'completed' };
     const inBlock1 = plan({ rows: block1, progress: { outcomes, element: 3, unit: { kind: 'block', block: 1 } }, gapMs: 3_600_000 });
-    assert.deepEqual(inBlock1.elements[3], { action: 'continue', from: { block: 2 } });
+    // The rest of block 1 is named, for the log.
+    assert.deepEqual(inBlock1.elements[3], { action: 'continue', from: { block: 2 }, blockCutShort: 1 });
 
     const block2 = [...block1, row(3, { trialphase: 'go_no_go', block: 2, trial: 1 })];
     const inBlock2 = plan({ rows: block2, progress: { outcomes, element: 3, unit: { kind: 'block', block: 2 } } });
     assert.deepEqual(inBlock2.elements[3], { action: 'skip', reason: 'last_block_interrupted' });
+
+    // Once block 2's trials were over (its unit finished), the game was done.
+    const afterBlock2 = plan({ rows: block2, progress: { outcomes, element: 3, unit: null } });
+    assert.deepEqual(afterBlock2.elements[3], { action: 'complete', reason: 'last_block_finished' });
 });
 
 test('go/no-go counts a block as begun at its first trial, not at the screens before it', () => {
@@ -209,6 +217,43 @@ test('each rating element rates the task named in its configuration', () => {
     assert.equal(ratedElementOf(MODULE_1, 2), 1);
     assert.equal(ratedElementOf(MODULE_1, 4), 3);
     assert.equal(ratedElementOf(MODULE_1, 3), null);
+});
+
+test('Module 2 tasks need the tasks they rate or depend on', () => {
+    const elements = ModuleRegistry.module_2.elements;
+    const at = (name, n = 0) => elements.map((e, i) => [e, i]).filter(([e]) => e.name === name)[n][1];
+    const ratings = (task) => elements.findIndex((e) => e.config?.task_name === task);
+    assert.deepEqual(prerequisitesOf(elements, at('dynamometer_vigour')), [at('dynamometer_calibration')]);
+    assert.deepEqual(prerequisitesOf(elements, at('vigour_test')), [at('vigour')]);
+    assert.deepEqual(prerequisitesOf(elements, ratings('vigour')), [at('vigour')]);
+    assert.deepEqual(prerequisitesOf(elements, at('post_PILT_test')), []);
+    // Without the grip, nothing is left needing the calibration.
+    const withoutGrip = ModuleRegistry.module_2_without_dynamometer.elements;
+    assert.equal(withoutGrip.some((e) => e.requires?.includes('dynamometer_calibration')), false);
+});
+
+test('after a resume, what needs a task cut short is not expected to run', () => {
+    const elements = [
+        { type: 'task', name: 'vigour' },
+        { type: 'task', name: 'acceptability_judgment', config: { task_name: 'vigour' } },
+        { type: 'task', name: 'vigour_test', requires: ['vigour'] },
+        { type: 'task', name: 'post_PILT_test' }
+    ];
+    const run = { action: 'run' };
+    const cutShort = [{ action: 'done', outcome: OUTCOME.CUT_SHORT }, run, run, run];
+    assert.deepEqual([0, 1, 2, 3].map((i) => willRunAfterResume(elements, cutShort, i)), [false, false, false, true]);
+    const skipping = [{ action: 'skip', reason: 'gap_over_30s' }, run, run, run];
+    assert.deepEqual([0, 1, 2, 3].map((i) => willRunAfterResume(elements, skipping, i)), [false, false, false, true]);
+    const carryingOn = [{ action: 'continue', from: {} }, run, run, run];
+    assert.deepEqual([0, 1, 2, 3].map((i) => willRunAfterResume(elements, carryingOn, i)), [false, true, true, true]);
+    // A prerequisite still to come is expected to run, unless what it needs was cut short.
+    const chain = [
+        { type: 'task', name: 'dynamometer_calibration' },
+        { type: 'task', name: 'dynamometer_vigour', requires: ['dynamometer_calibration'] },
+        { type: 'task', name: 'acceptability_judgment', config: { task_name: 'dynamometer_vigour' } }
+    ];
+    assert.equal(willRunAfterResume(chain, [{ action: 'done', outcome: OUTCOME.COMPLETED }, run, run], 2), true);
+    assert.equal(willRunAfterResume(chain, [{ action: 'done', outcome: OUTCOME.SKIPPED }, run, run], 2), false);
 });
 
 test('a task with no resume rule is skipped rather than run again', () => {

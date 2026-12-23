@@ -129,7 +129,8 @@ test('dynamometer vigour uses balanced FR1, FR5, and FR10 conditions', async ({ 
     const { createDynVigourCoreTimeline } = await import(
       '/tasks/piggy-banks-dynamometer/vigour-utils.js'
     );
-    return createDynVigourCoreTimeline({})
+    // The trials sit in a named timeline inside the task's, which a long hide ends.
+    return createDynVigourCoreTimeline({}).timeline[0].timeline
       .map(trial => trial.timeline_variables[0]);
   });
 
@@ -158,12 +159,14 @@ test('dynamometer PIT preserves the standard sequence with mapped force ratios',
       session: 'wk0',
       inputMode: 'dynamometer',
     });
-    const variables = timeline => timeline.map(trial => trial.timeline_variables[0]);
+    // The trials sit in a named timeline inside the task's, which a long hide ends.
+    const trialsOf = core => core.timeline[0].timeline;
+    const variables = core => trialsOf(core).map(trial => trial.timeline_variables[0]);
     return {
       standard: variables(standard),
       dynamometer: variables(dynamometer),
-      standardDataKeys: Object.keys(standard[0].timeline[2].data),
-      dynamometerDataKeys: Object.keys(dynamometer[0].timeline[2].data),
+      standardDataKeys: Object.keys(trialsOf(standard)[0].timeline[2].data),
+      dynamometerDataKeys: Object.keys(trialsOf(dynamometer)[0].timeline[2].data),
     };
   });
 
@@ -190,7 +193,7 @@ test('debug participants see the squeeze rule live on the force graph', async ({
 
     window.participantID = 'study_debug_001';
     saveGripCalibration(30);
-    const firstTrial = createDynVigourCoreTimeline({})[0].timeline.find(
+    const firstTrial = createDynVigourCoreTimeline({}).timeline[0].timeline[0].timeline.find(
       item => item.data?.trialphase === 'dynamometer_vigour_trial'
     );
     document.getElementById('display_element').innerHTML = firstTrial.stimulus();

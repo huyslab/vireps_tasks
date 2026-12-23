@@ -2,7 +2,7 @@ import { loadSequence, loadCSS, bonusTrial, isTouchDevice } from '@utils/index.j
 import { TaskRegistry, globalConfig, globalConfigOptions } from './task-registry.js';
 import { messages } from './messages.js';
 import { ModuleRegistry } from './module-registry.js';
-import { OUTCOME, ratedElementOf, structureFingerprint } from '@utils/resume-plan.js';
+import { OUTCOME, prerequisitesOf, ratedElementOf, structureFingerprint } from '@utils/resume-plan.js';
 import { elementFinished, elementSkipped, elementStarted, outcomeOf, reminderTrial } from '@utils/module-run.js';
 
 /**
@@ -189,14 +189,8 @@ export function getTaskInfo(taskName) {
         info += '\n';
     }
 
-    // Resumption rules
-    if (task.resumptionRules) {
-        info += `Resumption: ${task.resumptionRules.enabled ? 'Enabled' : 'Disabled'}`;
-        if (task.resumptionRules.granularity) {
-            info += ` (${task.resumptionRules.granularity} level)`;
-        }
-        info += '\n';
-    }
+    // Resuming after an interruption (docs/connectivity-robustness-plan.md, phase C)
+    info += `Resumable: ${task.resume ? `yes (${task.resume.unit})` : 'no'}\n`;
 
     // Sequences (if available)
     if (task.sequences) {
@@ -350,6 +344,7 @@ export async function buildModuleRun(moduleName, config) {
         const contract = contracts[index];
         const steps = Array.isArray(elementTimeline) ? elementTimeline : [elementTimeline];
         const rated = ratedElementOf(module.elements, index);
+        const prerequisites = prerequisitesOf(module.elements, index);
         const wrapper = {
             timeline: [
                 // A task carried on after an interruption opens with a reminder screen.
@@ -361,9 +356,11 @@ export async function buildModuleRun(moduleName, config) {
                 // Read when the element comes up: the page may still change the plan after
                 // building (an element whose trials changed since the interruption).
                 const action = plan?.[index]?.action ?? 'run';
-                if (action === 'done' || action === 'skip') return false;
-                if (rated !== null && outcomeOf(rated) !== OUTCOME.COMPLETED) {
-                    elementSkipped(index, 'rated_task_not_completed');
+                if (['done', 'skip', 'complete'].includes(action)) return false;
+                // Ratings, and tasks that need another, run only after it ran to its end.
+                const unmet = prerequisites.find((needed) => outcomeOf(needed) !== OUTCOME.COMPLETED);
+                if (unmet !== undefined) {
+                    elementSkipped(index, unmet === rated ? 'rated_task_not_completed' : 'required_task_not_completed');
                     return false;
                 }
                 return true;

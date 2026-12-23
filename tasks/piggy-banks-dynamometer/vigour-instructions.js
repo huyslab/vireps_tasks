@@ -1,3 +1,4 @@
+import { simulatingWithoutDisplay } from '@utils/index.js';
 import { updatePersistentCoinContainer, observeResizing, dropCoin } from './vigour-utils.js';
 import { shakePiggy } from '@tasks/piggy-banks/utils.js';
 import { updateState } from '@utils/index.js';
@@ -39,6 +40,7 @@ function makeInstructionPage(settings) {
             `;
         },
         on_load: function () {
+            if (simulatingWithoutDisplay()) return;
             updatePersistentCoinContainer();
             instructionResizeObs = observeResizing('coin-container', updatePersistentCoinContainer);
 
@@ -196,6 +198,7 @@ function makeStartConfirmation(settings) {
         post_trial_gap: 300,
         data: { trialphase: 'dynamometer_vigour_instructions' },
         on_load: function () {
+            if (simulatingWithoutDisplay()) return;
             let confirmed = false;
             const finishOnce = (response) => {
                 if (confirmed) return;

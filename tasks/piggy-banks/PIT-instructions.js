@@ -1,3 +1,4 @@
+import { simulatingWithoutDisplay } from '@utils/index.js';
 import { updateState, pressVerb, simulateTap } from '@utils/index.js';
 import { listenForSqueezes } from '@utils/dynamometer.js';
 
@@ -139,6 +140,7 @@ function makeStartPITConfirmation(settings) {
   data: { trialphase: dynamometer ? 'dynamometer_pit_instructions' : 'pit_instructions' },
   simulation_options: { data: { response: 'b' } },
   on_load: function () {
+    if (simulatingWithoutDisplay()) return;
     let confirmed = false;
 
     const finishOnce = function (response) {

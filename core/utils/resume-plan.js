@@ -19,6 +19,9 @@
  *                                               cutOff is the trial skipped because the
  *                                               interruption cut it off
  *   { action: 'skip', reason }                - the rest of the element is skipped
+ *   { action: 'complete', reason }            - the element's work is done (a calibration
+ *                                               stored its value): what is left of it is
+ *                                               not shown, and it counts as completed
  *
  * A trial cut off in one segment never produced a row, so the resumption log keeps it
  * (module-run.js, what: 'trial_in_progress'), and every later plan counts it as done.
@@ -59,8 +62,8 @@ export function trialInProgress(rows, started) {
  * @param {number} input.gapMs - From the last sign of life to the Resume tap.
  * @returns {{ interrupted: number|null, elements: Array<{action: string, from?: Object,
  *   reason?: string, outcome?: string}> }} One entry per element:
- *   done (it ended earlier; outcome says how), run (not reached yet), restart, continue or
- *   skip (the interrupted element).
+ *   done (it ended earlier; outcome says how), run (not reached yet), restart, continue,
+ *   skip or complete (the interrupted element).
  */
 export function planResume({ elements, contractOf, rows, progress, gapMs }) {
     const outcomes = progress?.outcomes ?? {};
@@ -101,7 +104,7 @@ function planElement(element, { contract, rows, inProgress, skipped, unit, gapMs
     if (element.type !== 'task') return { action: 'restart' };
     if (!contract) return { action: 'skip', reason: 'not_resumable' };
     const decision = contract.plan({ rows, inProgress, skipped, unit, gapMs, config: element.config ?? {} });
-    if (!['restart', 'continue', 'skip'].includes(decision?.action)) {
+    if (!['restart', 'continue', 'skip', 'complete'].includes(decision?.action)) {
         throw new Error(`Resume plan for ${element.name} returned no action`);
     }
     return decision;
@@ -112,7 +115,8 @@ function planElement(element, { contract, rows, inProgress, skipped, unit, gapMs
  * otherwise skip the rest. A task with no main trial begun yet starts again from its first
  * page.
  * @param {Object} input
- * @param {Array<Object>} [input.skipped] - Main trials earlier segments skipped as cut off.
+ * @param {Array<Object>} [input.skipped] - Trials earlier segments skipped as cut off. Only
+ *   main trials count: one cut off on an instruction page leaves the task to start again.
  * @param {(row: Object) => boolean} input.isMain - Whether a row (or the trial in
  *   progress) is one of the task's main trials.
  * @param {(finished: Array<Object>, cutOff: Object|null, skipped: Array<Object>) => Object}
@@ -122,9 +126,26 @@ function planElement(element, { contract, rows, inProgress, skipped, unit, gapMs
 export function singleUnitPlan({ rows, inProgress, skipped = [], gapMs, isMain, from }) {
     const finished = rows.filter(isMain);
     const cutOff = inProgress && isMain(inProgress) ? inProgress : null;
-    if (finished.length === 0 && !cutOff && skipped.length === 0) return { action: 'restart' };
+    const earlier = skipped.filter(isMain);
+    if (finished.length === 0 && !cutOff && earlier.length === 0) return { action: 'restart' };
     if (gapMs > RESUME_GAP_MS) return { action: 'skip', reason: 'gap_over_30s' };
-    return { action: 'continue', from: from(finished, cutOff, skipped), ...(cutOff ? { cutOff } : {}) };
+    return { action: 'continue', from: from(finished, cutOff, earlier), ...(cutOff ? { cutOff } : {}) };
+}
+
+/**
+ * For a single-block task whose main trials run in a fixed order, each carrying its place
+ * in it: the furthest place reached, finished or cut off (now or in an earlier segment).
+ * Use it in singleUnitPlan's `from`, to carry on at the place after it.
+ * @param {string} field - The data field holding a trial's place.
+ * @returns {(finished: Array<Object>, cutOff: Object|null, earlier: Array<Object>) => number|null}
+ */
+export function furthestReached(field) {
+    return (finished, cutOff, earlier) => {
+        const reached = [...finished, ...earlier, ...(cutOff ? [cutOff] : [])]
+            .map((row) => row[field])
+            .filter(Number.isInteger);
+        return reached.length > 0 ? Math.max(...reached) : null;
+    };
 }
 
 /**
@@ -132,25 +153,37 @@ export function singleUnitPlan({ rows, inProgress, skipped = [], gapMs, isMain, 
  * begun, whatever the gap. A task interrupted in practice or a quiz carries on at its first
  * block; one interrupted on instruction pages starts again.
  *
+ * Interrupted inside a block, the rest of it is skipped (`blockCutShort` names it, for the
+ * log), and inside the last block the task ends there. A block whose trials were over (on
+ * the summary screen after them, say) is not cut short, and the last one leaves the task
+ * done. Tasks under this rule report their blocks (unitStarted, and unitFinished as a
+ * block's trials end, in module-run.js): the last block begun is unfinished only while it
+ * is still the running unit.
+ *
  * A block has begun once its first main trial has started, and practice once a practice or
  * quiz trial has: a row, the trial cut off now, or one cut off in an earlier segment. The
  * screens before them (the instruction pages, a block's reminder or prompts) show none of
  * the block's stimuli, so an interruption on them leaves the block to come.
  * @param {Object} input
  * @param {Array<Object>} [input.skipped] - Trials earlier segments skipped as cut off.
+ * @param {Object|null} [input.unit] - The unit running when the page stopped.
  * @param {number} input.blockCount
  * @param {(row: Object) => number|null} input.blockOf - The main-task block of a row, or null.
  * @param {(row: Object) => boolean} input.isPreparation - Practice and quiz rows.
  */
-export function blockUnitPlan({ rows, inProgress, skipped = [], blockCount, blockOf, isPreparation }) {
+export function blockUnitPlan({ rows, inProgress, skipped = [], unit = null, blockCount, blockOf, isPreparation }) {
     const counts = (row) => Number.isInteger(blockOf(row)) || isPreparation(row);
     const cutOff = inProgress && counts(inProgress) ? inProgress : null;
     const seen = [...rows, ...skipped, ...(cutOff ? [cutOff] : [])];
-    const carryOn = (from) => ({ action: 'continue', from, ...(cutOff ? { cutOff } : {}) });
+    const carryOn = (from, more = {}) => ({ action: 'continue', from, ...more, ...(cutOff ? { cutOff } : {}) });
     const begun = seen.map(blockOf).filter(Number.isInteger);
     if (begun.length > 0) {
-        const next = Math.max(...begun) + 1;
-        return next > blockCount ? { action: 'skip', reason: 'last_block_interrupted' } : carryOn({ block: next });
+        const last = Math.max(...begun);
+        const finished = !(unit?.kind === 'block' && unit.block === last);
+        if (last >= blockCount) {
+            return finished ? { action: 'complete', reason: 'last_block_finished' } : { action: 'skip', reason: 'last_block_interrupted' };
+        }
+        return carryOn({ block: last + 1 }, finished ? {} : { blockCutShort: last });
     }
     if (seen.some(isPreparation)) return carryOn({ block: 1 });
     return { action: 'restart' };
@@ -171,6 +204,48 @@ export function ratedElementOf(elements, index) {
         if (elements[i].type === 'task' && elements[i].name === rated) return i;
     }
     return null;
+}
+
+/**
+ * The elements an element needs to have run to their end before it runs: the task a
+ * rating element rates (decision 5), and each task its `requires` names, the last one
+ * before it with that name (api/module-registry.js). After an interruption cuts one of
+ * them short or skips it, the element is skipped too.
+ * @param {Array<Object>} elements
+ * @param {number} index
+ * @returns {Array<number>}
+ */
+export function prerequisitesOf(elements, index) {
+    const found = new Set();
+    const rated = ratedElementOf(elements, index);
+    if (rated !== null) found.add(rated);
+    for (const name of elements[index]?.requires ?? []) {
+        for (let i = index - 1; i >= 0; i--) {
+            if (elements[i].type === 'task' && elements[i].name === name) {
+                found.add(i);
+                break;
+            }
+        }
+    }
+    return [...found].sort((a, b) => a - b);
+}
+
+/**
+ * Whether element `index` will run, as far as a resume plan can tell: it is still to come,
+ * and each element it needs ended (or, if still to come or carried on, may end) having run
+ * to its end.
+ * @param {Array<Object>} elements
+ * @param {Array<Object>} decisions - planResume's elements.
+ * @param {number} index
+ */
+export function willRunAfterResume(elements, decisions, index) {
+    if (decisions[index]?.action !== 'run') return false;
+    return prerequisitesOf(elements, index).every((needed) => {
+        const decision = decisions[needed];
+        if (decision.action === 'done') return decision.outcome === OUTCOME.COMPLETED;
+        if (decision.action === 'run') return willRunAfterResume(elements, decisions, needed);
+        return decision.action !== 'skip';
+    });
 }
 
 /**

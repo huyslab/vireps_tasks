@@ -96,8 +96,10 @@ test('vigour-test entry persists the PIT ratings without adding a break', async 
     });
 
     const before = await getPendingCount();
-    // The instructions screen, after the preload: the first thing the participant sees.
+    // The instructions screen, after the preload: the first thing the participant sees. It
+    // sits in a node of its own, which a resumed run skips.
     createVigourTestTimeline({ session: 'wk0' })
+      .flatMap((item) => item.timeline ?? [item])
       .find((item) => item.type === jsPsychHtmlButtonResponse)
       .on_start();
     await new Promise((resolve) => setTimeout(resolve, 1500));

@@ -8,6 +8,12 @@ const MODULE_2_CONFIG = {
 
 // Module 2. Steps marked `grip: true` need the hand grip; module_2_without_dynamometer
 // is this same list with those steps removed.
+//
+// `requires` names tasks earlier in the module that a task needs to have run to its end:
+// the grip game needs the grip calibration, and vigour_test tests what vigour taught.
+// After an interruption cuts one short or skips it, the tasks that need it are skipped too
+// (docs/connectivity-robustness-plan.md, phase C). Ratings need the task they rate
+// without saying so.
 const MODULE_2_ELEMENTS = [
     { type: "instructions", config: { text: "start_message" } },
     { type: "task", name: "max_press_test" },
@@ -18,12 +24,12 @@ const MODULE_2_ELEMENTS = [
     { type: "task", name: "acceptability_judgment", config: { task_name: "vigour", game_description: "piggy-bank game" } },
     { type: "instructions", config: { text: "break_message" }, grip: true },
     { type: "task", name: "dynamometer_calibration", config: { disconnectOnFinish: false }, grip: true },
-    { type: "task", name: "dynamometer_vigour", grip: true },
+    { type: "task", name: "dynamometer_vigour", requires: ["dynamometer_calibration"], grip: true },
     { type: "task", name: "acceptability_judgment", config: { task_name: "dynamometer_vigour", game_description: "piggy-bank game" }, grip: true },
     { type: "instructions", config: { text: "grip_down_message" }, grip: true },
     { type: "task", name: "PIT" },
     { type: "task", name: "acceptability_judgment", config: { task_name: "PIT", game_description: "piggy-bank game in the clouds" } },
-    { type: "task", name: "vigour_test" },
+    { type: "task", name: "vigour_test", requires: ["vigour"] },
     { type: "task", name: "post_PILT_test" },
     { type: "task", name: "dynamometer_max_strength", grip: true },
     { type: "instructions", config: { text: "end_message" } }
@@ -83,7 +89,7 @@ export const ModuleRegistry = {
             // Keep the grip connected between these adjacent tasks. Standalone
             // calibration still disconnects when it finishes.
             { type: "task", name: "dynamometer_calibration", config: { disconnectOnFinish: false } },
-            { type: "task", name: "dynamometer_vigour" }
+            { type: "task", name: "dynamometer_vigour", requires: ["dynamometer_calibration"] }
         ]
     },
     dynamometer_pit: {
@@ -94,7 +100,7 @@ export const ModuleRegistry = {
         },
         elements: [
             { type: "task", name: "dynamometer_calibration", config: { disconnectOnFinish: false } },
-            { type: "task", name: "dynamometer_PIT" }
+            { type: "task", name: "dynamometer_PIT", requires: ["dynamometer_calibration"] }
         ]
     },
     full_battery: {

@@ -1,3 +1,5 @@
+import { simulatingWithoutDisplay } from '@utils/index.js';
+import { calibrationResult, planCalibrationResume } from './resume.js';
 import { cleanUpGripTask, createSqueezeTracker, releaseGrip, setForceCallback } from '@utils/dynamometer.js';
 import {
     clearGripCalibration,
@@ -14,6 +16,19 @@ const DEFAULT_SPEED_BAR_MAX_HZ = 5;
 
 let needsRetry = false;
 let signalLost = false;
+
+// Without a display (data-only simulation) no squeezes arrive, so the rate trial records
+// the calibration the visual simulation's six squeezes give.
+const SIMULATED_PEAKS_N = [20, 21, 22, 23, 24, 25];
+const SIMULATED_CALIBRATION = {
+    peak_forces_n: SIMULATED_PEAKS_N,
+    median_squeeze_force_n: 22.5,
+    trial_squeezes: 5,
+    response_time: [25, 25, 25, 25, 25],
+    squeeze_wait_timed_out: false,
+    signal_lost: false,
+    calibration_retry: false
+};
 
 function positiveNumber(value, fallback) {
     const number = Number(value);
@@ -87,6 +102,12 @@ function makeRateTrial(settings) {
             speed_calibration_duration_ms: durationMs
         },
         on_load: () => {
+            if (simulatingWithoutDisplay()) {
+                needsRetry = false;
+                signalLost = false;
+                saveGripCalibration(SIMULATED_CALIBRATION.median_squeeze_force_n);
+                return;
+            }
             const countdown = document.getElementById('grip-speed-countdown');
             const counter = document.getElementById('grip-speed-counter');
             const rate = document.getElementById('grip-speed-rate');
@@ -179,7 +200,12 @@ function makeRateTrial(settings) {
                 }
             }
         },
-        on_finish: () => cleanUp()
+        on_finish: (data) => {
+            cleanUp();
+            if (simulatingWithoutDisplay()) {
+                Object.assign(data, SIMULATED_CALIBRATION, { avg_speed_hz: 5 / (durationMs / 1000) });
+            }
+        }
     };
 }
 
@@ -229,12 +255,29 @@ function makeFeedback(settings) {
     };
 }
 
+/**
+ * Resuming the speed test after an interruption (resume.js): it restarts, or is done once it
+ * measured. The grip games need its value, which restore puts back from its result row
+ * (the value lives in sessionStorage, which a new tab would not have).
+ */
+export const CALIBRATION_RESUME = {
+    unit: 'single',
+    plan: planCalibrationResume,
+    game: 'grip speed test',
+    restore: ({ rows }) => {
+        const result = calibrationResult(rows);
+        if (result) saveGripCalibration(result.median_squeeze_force_n);
+    }
+};
+
 export function createDynamometerCalibrationTimeline(settings = {}) {
-    clearGripCalibration();
     needsRetry = false;
     signalLost = false;
 
     return [{
+        // As the test begins, not as the session's timeline is built: a resumed session
+        // builds it too, after putting back the value of a test already done (restore).
+        on_timeline_start: () => clearGripCalibration(),
         timeline: [
             makeConnectStep(() => signalLost),
             makeInstructions(settings),

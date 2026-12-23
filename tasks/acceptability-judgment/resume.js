@@ -1,4 +1,4 @@
-import { singleUnitPlan } from '../../core/utils/resume-plan.js';
+import { furthestReached, singleUnitPlan } from '../../core/utils/resume-plan.js';
 
 /**
  * Resuming the ratings after a game (plan, phase C): a single-block task. Back within 30 s
@@ -14,11 +14,6 @@ export function planAcceptabilityResume({ rows, inProgress, skipped, gapMs, conf
         skipped,
         gapMs,
         isMain: (row) => row.trialphase === phase,
-        from: (finished, cutOff, earlier) => {
-            const reached = [...finished, ...earlier, ...(cutOff ? [cutOff] : [])]
-                .map((row) => row.item_index)
-                .filter(Number.isInteger);
-            return { next_item: reached.length > 0 ? Math.max(...reached) + 1 : 0 };
-        }
+        from: (...reached) => ({ next_item: (furthestReached('item_index')(...reached) ?? -1) + 1 })
     });
 }

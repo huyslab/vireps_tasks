@@ -218,6 +218,8 @@ export function createPavlovianLotteryTimeline(settings) {
       `;
     },
     record_data: false, // This trial doesn't record response data
+    // Never a row, but the spin it starts is named, for resuming (resume.js).
+    data: { trialphase: 'prepilt_spin', prepilt_trial: jsPsych.timelineVariable('prepilt_trial') },
     choices: "NO_KEYS", // No keyboard responses accepted during animation
     trial_duration: function() {
       return PREPILT_CONFIG.CONSTANTS.REEL_SPIN_DURATION;
@@ -407,7 +409,7 @@ export function createPavlovianLotteryTimeline(settings) {
       return PREPILT_CONFIG.CONSTANTS.MAX_RESULT_DISPLAY_TIME;
     },
     save_timeline_variables: true, // Save trial variables for data analysis
-    data: { trialphase: 'prepilt_conditioning'},
+    data: { trialphase: 'prepilt_conditioning', prepilt_trial: jsPsych.timelineVariable('prepilt_trial') },
     on_load: function () {
       const trialStart = performance.now();
 
@@ -445,30 +447,24 @@ export function createPavlovianLotteryTimeline(settings) {
     }
   };
 
-  // Build the main task trial sequence
-  
+  // Resumed after an interruption (resume.js): the instructions and the spins before
+  // resume_from.next_spin are skipped. They stay in the timeline, so the rebuilt structure
+  // matches the original (core/utils/resume-plan.js).
+  const resumeFrom = settings.resume_from ?? null;
+
   /**
-   * Determine starting trial for resumption capability.
-   * Parses window.last_state to find the last completed lottery trial.
-   */
-  let last_lottery = 0; // Default value for fresh start
-  if (typeof window.last_state === 'string' && (window.last_state.match(/_/g) || []).length >= 2) {
-    const parts = window.last_state.split("_");
-    last_lottery = parseInt(parts[2]) || 0; // Extract trial number, fallback to 0 if parsing fails
-  } else {
-    console.warn("Invalid format for window.last_state. Falling back to default value.");
-  }
-  
-  /**
-   * Main trial sequence combining animation and result display.
-   * Uses timeline variables to iterate through remaining trials.
+   * Main trial sequence combining animation and result display, one spin per timeline
+   * variable.
    */
   const trialSequence = {
-    timeline: [
-      lotteryAnimation, // Slot machine spinning animation
-      showResult,       // Stimulus-reward pairing display
-    ],
-    timeline_variables: PREPILT_CONFIG.sequence.slice(last_lottery) // Resume from correct trial
+    timeline: [{
+      timeline: [
+        lotteryAnimation, // Slot machine spinning animation
+        showResult,       // Stimulus-reward pairing display
+      ],
+      conditional_function: () => !resumeFrom || jsPsych.evaluateTimelineVariable('prepilt_trial') >= resumeFrom.next_spin
+    }],
+    timeline_variables: PREPILT_CONFIG.sequence
   };
 
   /**
@@ -491,7 +487,7 @@ export function createPavlovianLotteryTimeline(settings) {
   // Build the full experiment timeline
   const timeline = [
     prepilt_preload,  // Asset preloading
-    instructions,     // Task instructions
+    { timeline: instructions, conditional_function: () => !resumeFrom }, // Task instructions
     trialSequence,    // Main lottery trials
     endMessage        // Completion message
   ];
