@@ -2,9 +2,10 @@
 
 Status: in progress. Done: A2, A3, A5 and A7 (huyslab/vireps_tasks#29, released as
 1.0.0); B1-B7 (huyslab/vireps_tasks#30, released as 1.1.0, relay deployed 2026-12-14;
-notes under each item). Phase C: Modules 1 and 2 are resumable (notes in "Module 1, as
-built" and "Module 2, as built", at the end of phase C); the Questionnaires module is
-next. The fixes worth making now are made.
+notes under each item). Phase C: Modules 1 and 2 and the Questionnaires module are
+resumable (notes in "Module 1, as built", "Module 2, as built" and "Questionnaires module,
+as built", at the end of phase C). The fixes worth making now are made. Next: what is left
+of phase D, and its field drill on a study tablet.
 Written 2026-12-11 against branch `claude/task-progress-bar` (`ecb1c46`).
 
 ## Ground rules
@@ -598,6 +599,51 @@ module. Where the build departs from C1-C8, or from Module 1:
   The harness is shared with Module 1's spec (`validation/playwright/support/resumption.js`).
   Its new `tamper` hook changes a row before the app records it; the simulation taps
   nothing, so it gives vigour's first segment the presses its totals must carry.
+
+### Questionnaires module, as built
+
+The Questionnaires module is resumable (decision 2). It is one element, `self_report`,
+whose four questionnaires are its blocks.
+
+- **Units.**
+  - Interrupted partway through a questionnaire, its remaining items are skipped (a
+    `rest_of_block` skip) and the next one follows, whatever the gap. Interrupted partway
+    through STAXI-2, the last, the task ends there.
+  - A questionnaire begins at its first item. Interrupted on its opening instructions, it
+    still runs in full.
+  - It ends when its completion screen is first reached. Interrupted there, or after
+    stepping back from there to change an answer, nothing is cut short; after STAXI-2 the
+    task counts as done.
+  - A resumed task never goes back into an earlier questionnaire, as in an uninterrupted
+    run.
+- **Trial identity.** Rows carry `questionnaire_number` and `n_questionnaires`. An item on
+  screen but unanswered at the interruption is logged as a `trial_in_progress` skip with
+  its `item_id`.
+- **Corrected answers.** A correction marks the earlier answer `superseded`, but only in
+  memory: the journal, and any snapshot taken before, still held it unmarked. A sitting
+  rebuilt after a crash could therefore show two live answers to one item, whether it was
+  resumed or only recovered (since 1.1.0). A rebuild now marks them again by the rule the
+  task itself uses: the latest forward answer to an item is the live one
+  (`markSupersededAnswers`, `core/utils/superseded-answers.js`). It needs only the rows, so
+  it also repairs a sitting an older release left on the tablet, if this one rebuilds it.
+- **Interrupted while starting up (all modules).** A resumed page runs its startup screens
+  before the interrupted element comes back up. It wrote a heartbeat with no element
+  running, so a page that stopped there lost its place: the next resume ran the whole task
+  again, repeating trials (since 1.2.0, Module 1 included). The heartbeat now names the
+  interrupted element until it comes back up (`pending`, `core/utils/module-run.js`).
+- **The trial cut off is always named (all modules).** It was logged as a
+  `trial_in_progress` skip only when the task carried on. It is now logged too when the
+  rest of the task is skipped, or the task counts as done.
+- **Resume screen.** A contract may now say that its `game` is a plural (`plural`) and what
+  its blocks are called (`blockName`): "the questions carry on from set 3". The ratings,
+  also "questions", use the plural too.
+- **Screen lock (decision 4).** Nothing here is timed, so a long hide is only logged.
+- **Tests.** `validation/unit/resume-plan-questionnaires.test.js` covers the plan.
+  `validation/playwright/data-resumption-questionnaires.spec.js` interrupts the module on
+  each kind of screen and while a resumed page starts up, and crashes it after two
+  corrections made by hand. `validation/unit/superseded-answers.test.js` covers the
+  latest-answer rule, and `data-sitting-journal.spec.js` a recovery of rows as older
+  releases stored them.
 
 ## Phase D: tests
 
