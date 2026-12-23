@@ -1,4 +1,5 @@
 import { saveDataREDCap, updateState } from '@utils/index.js';
+import { unitFinished, unitStarted } from '@utils/module-run.js';
 import { getQuestionnaire } from './questionnaires.js';
 
 /**
@@ -105,17 +106,20 @@ function currentAnswer(questionnaireKey, itemId) {
  * first tapped is worth having - but only one of them is the answer, and analysis
  * should not have to infer which by timestamp. Take rows where navigation is
  * 'forward' and superseded is falsy, one per item_id.
+ *
+ * The replaced row was journalled and perhaps saved before this, without its mark. So the
+ * new answer's row names what it replaced (`supersedes`), and a sitting rebuilt after an
+ * interruption marks those rows again (core/utils/sitting-journal.js).
  */
-function supersedeEarlierAnswers(questionnaireKey, itemId, currentTrialIndex) {
+function supersedeEarlierAnswers(questionnaireKey, itemId, data) {
     if (!itemId) return;
-    jsPsych.data.get()
+    const replaced = jsPsych.data.get()
         .filter({ trial_type: 'self-report-item', questionnaire: questionnaireKey, item_id: itemId })
         .values()
-        .forEach((row) => {
-            if (row.trial_index !== currentTrialIndex && row.navigation === 'forward') {
-                row.superseded = true;
-            }
-        });
+        .filter((row) => row.trial_index !== data.trial_index && row.navigation === 'forward' && !row.superseded);
+    if (replaced.length === 0) return;
+    replaced.forEach((row) => { row.superseded = true; });
+    data.supersedes = replaced.map((row) => row.trial_index);
 }
 
 /**
@@ -125,6 +129,10 @@ function supersedeEarlierAnswers(questionnaireKey, itemId, currentTrialIndex) {
  * trial's parameters are assigned in on_start from screens[index], and on_finish
  * moves the cursor either way. The cursor is bounded by construction - Back is only
  * offered above 0, and the loop ends once it reaches the end - so it cannot run away.
+ *
+ * Each questionnaire is a block for resuming after an interruption (resume.js): a resumed
+ * task skips the ones before resume_from.block. It reports itself as it begins, and as its
+ * completion screen is first reached, when every item holds an answer.
  */
 function questionnaireTimeline(questionnaire, settings, position, total) {
     const screens = questionnaireScreens(questionnaire, position, total);
@@ -153,18 +161,24 @@ function questionnaireTimeline(questionnaire, settings, position, total) {
         // No way back out of the first screen of a questionnaire, so no button on it.
         allow_back: () => index > 0,
         initial_value: () => currentAnswer(questionnaire.key, at().item_id),
+        // Getters, not functions: what a trial cut off by an interruption was is read from
+        // here as it starts, and functions are not evaluated then (module-run.js).
+        data: {
+            get trialphase() { return at().trialphase; },
+            get item_id() { return at().item_id; }
+        },
+        on_start: () => {
+            if (index === screens.length - 1) unitFinished();
+        },
         on_finish: (data) => {
             const screen = screens[index];
-            // `data` is the parameter jsPsych merges from the trial object's cache, which
-            // on_start cannot reach - so the phase is stamped here instead.
-            data.trialphase = screen.trialphase;
 
             if (data.navigation === 'back') {
                 index = Math.max(0, index - 1);
                 return;
             }
 
-            supersedeEarlierAnswers(questionnaire.key, screen.item_id, data.trial_index);
+            supersedeEarlierAnswers(questionnaire.key, screen.item_id, data);
             index += 1;
 
             // Save on the same cadence as before, counting screens completed rather than
@@ -179,9 +193,12 @@ function questionnaireTimeline(questionnaire, settings, position, total) {
 
     return {
         timeline: [screenTrial],
+        data: { questionnaire_number: position, n_questionnaires: total },
+        conditional_function: () => !settings.resume_from || position >= settings.resume_from.block,
         loop_function: () => index < screens.length,
         on_timeline_start: () => {
             index = 0;
+            unitStarted({ kind: 'block', block: position });
             updateState(`${questionnaire.key}_start`);
         },
         on_timeline_finish: () => {

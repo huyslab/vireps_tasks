@@ -715,15 +715,21 @@
             if (index === null) return `Tap Resume: ${thenWhat}.`;
             const decision = plan.elements[index];
             const label = elementLabel(elements[index]);
-            if (decision.action === 'restart') return `Tap Resume: ${label} starts again from its first page.`;
-            if (decision.action === 'skip') return `Tap Resume: the rest of ${label} is skipped, and ${thenWhat}.`;
+            const contract = elements[index].type === 'task' ? getTask(elements[index].name).resume : null;
+            // "the questions carry on", "the squirrel game carries on"
+            const [starts, carries, is, its] = contract?.plural
+                ? ['start', 'carry', 'are', 'their']
+                : ['starts', 'carries', 'is', 'its'];
+            const blockName = contract?.blockName ?? 'block';
+            if (decision.action === 'restart') return `Tap Resume: ${label} ${starts} again from ${its} first page.`;
+            if (decision.action === 'skip') return `Tap Resume: the rest of ${label} ${is} skipped, and ${thenWhat}.`;
             if (decision.action === 'complete') {
-                const finished = decision.reason === 'measured' ? 'finished its measurement' : 'finished its last block';
+                const finished = decision.reason === 'measured' ? `finished ${its} measurement` : `finished ${its} last ${blockName}`;
                 return `Tap Resume: ${label} had already ${finished}, so ${thenWhat}.`;
             }
-            if (decision.from?.block) return `Tap Resume: ${label} carries on from block ${decision.from.block}.`;
+            if (decision.from?.block) return `Tap Resume: ${label} ${carries} on from ${blockName} ${decision.from.block}.`;
             const step = decision.from?.next_item !== undefined ? 'question' : 'trial';
-            return `Tap Resume: ${label} carries on from the next ${step}.`;
+            return `Tap Resume: ${label} ${carries} on from the next ${step}.`;
         }
 
         /**

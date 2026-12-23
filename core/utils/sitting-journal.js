@@ -31,7 +31,9 @@ import { ensureSingleTab } from './single-tab.js';
  * interaction events journalled after it are added. Rows taken from the snapshot are
  * exactly what jsPsych held; only the later ones come from the journal, as they were when
  * each trial ended. (Tasks update some fields on every earlier row with
- * jsPsych.data.addProperties, so journal rows alone would drift from memory.)
+ * jsPsych.data.addProperties, so journal rows alone would drift from memory.) The one
+ * exception is a questionnaire answer corrected after it was stored: the correction's row
+ * names it, and the rebuild marks it as superseded.
  *
  * A rebuild only ever adds to what REDCap holds. It is not made when the outbox cannot be
  * read (the sitting waits for the next try), nor when the journal has no copy of the
@@ -393,7 +395,24 @@ async function rebuildSitting(sitting) {
         .filter((entry) => entry.kind === 'interaction' && entry.index >= base.interactions.length)
         .sort((a, b) => a.index - b.index)
         .map((entry) => entry.row);
+    markSuperseded([...base.rows, ...laterTrials]);
     return { behind: false, base, laterTrials, laterInteractions, accepted, heartbeat, lastAlive, completed };
+}
+
+/**
+ * Marks again, in rebuilt rows, the answers that later ones replaced. A correction marks the
+ * earlier row `superseded` in memory only, after that row was journalled and perhaps saved;
+ * its own row names the rows it replaced (`supersedes`, tasks/self-report/timeline.js).
+ */
+function markSuperseded(rows) {
+    const byIndex = new Map(rows.map((row) => [row.trial_index, row]));
+    for (const row of rows) {
+        if (!Array.isArray(row.supersedes)) continue;
+        for (const index of row.supersedes) {
+            const replaced = byIndex.get(index);
+            if (replaced) replaced.superseded = true;
+        }
+    }
 }
 
 /**
