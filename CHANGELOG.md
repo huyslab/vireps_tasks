@@ -1,3 +1,15 @@
+# [1.4.0](https://github.com/huyslab/vireps_tasks/compare/v1.3.0...v1.4.0) (2026-12-29)
+
+
+### Bug Fixes
+
+* address phase C Questionnaires review ([e5077a6](https://github.com/huyslab/vireps_tasks/commit/e5077a6e04de90a2280c5f577a0ca15fdefa4d4f))
+
+
+### Features
+
+* resume an interrupted Questionnaires session (connectivity plan, phase C) ([a58bcc7](https://github.com/huyslab/vireps_tasks/commit/a58bcc7554d82be46cf48d225f7d9ab78f35d0b8))
+
 # [1.3.0](https://github.com/huyslab/vireps_tasks/compare/v1.2.0...v1.3.0) (2026-12-23)
 
 
