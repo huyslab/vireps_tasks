@@ -1,17 +1,16 @@
 import { expect } from '@playwright/test';
 import { gunzipSync } from 'node:zlib';
+import { addDeviceRoutes, REDCAP_ENDPOINT } from './device-relay.js';
 
 /**
  * The harness for resuming a module after an interruption (docs/connectivity-robustness-plan.md,
- * phase C), shared by data-resumption*.spec.js. A module runs through experiment.html in
- * jsPsych's data-only simulation (__simulationModeForTesting), with the real journal and
- * outbox against a mocked relay. On a page opened with test_stop=1, the hooks given to
- * prepare() act: `stop` pauses after a trial's row is written, `hold` leaves a starting trial
- * unfinished, `hide` hides the page as a trial starts, and `tamper` changes a row before the
- * app records it. Closing a stopped or held page is the interruption.
+ * phase C), shared by data-resumption*.spec.js and data-offline-modules.spec.js. A module runs
+ * through experiment.html in jsPsych's data-only simulation unless prepare() is told otherwise,
+ * with the real journal and outbox against a mocked relay. On a page opened with test_stop=1,
+ * the hooks given to prepare() act: `stop` pauses after a trial's row is written, `hold`
+ * leaves a starting trial unfinished, `hide` hides the page as a trial starts, and `tamper`
+ * changes a row before the app records it. Closing a stopped or held page is the interruption.
  */
-
-export const REDCAP_ENDPOINT = 'https://7vv2kgkas9.execute-api.eu-north-1.amazonaws.com/Prod/redcap';
 
 /**
  * A collecting tablet with a working relay. On pages with test_stop=1, each hook is the body
@@ -22,17 +21,27 @@ export const REDCAP_ENDPOINT = 'https://7vv2kgkas9.execute-api.eu-north-1.amazon
  * hidden already; `tamper` may change every row before the app records it. __stoppedAt is
  * the trial index where stop or hold acted; __hides counts the hides. Set the returned
  * relay's `connection` to 'down' to refuse uploads, or 'stalled' to leave them unanswered.
+ *
+ * Everything a page is told before it loads is set by this one script: Playwright does not
+ * promise the order in which several run, so a second one must not set the same thing.
+ * @param {Object} [options]
+ * @param {'data-only'|'visual'} [options.simulationMode] - 'visual' draws every screen.
+ * @param {boolean} [options.realDevice] - Leaves out the stand-ins for device approval and
+ *   signing: the tablet must enrol (enrolTablet), and the relay checks its signatures
+ *   (device-relay.js).
  */
-export async function prepare(context, hooks) {
+export async function prepare(context, hooks, { simulationMode = 'data-only', realDevice = false } = {}) {
     const bodies = typeof hooks === 'string' ? { stop: hooks } : hooks;
-    await context.addInitScript((bodies) => {
-        window.__redcapDeviceStatusForTesting = { approved: true, verified: true };
+    await context.addInitScript(({ bodies, simulationMode, realDevice }) => {
+        if (!realDevice) {
+            window.__redcapDeviceStatusForTesting = { approved: true, verified: true };
+            window.__redcapDeviceSignerForTesting = async () => ({});
+        }
         window.__forceOnlineRedcapForTesting = true;
         // A page closed mid-send leaves its upload lease behind; short ones keep tests quick.
         window.__redcapRetryDelayMsForTesting = 500;
         window.__redcapInFlightLeaseMsForTesting = 1000;
-        window.__redcapDeviceSignerForTesting = async () => ({});
-        window.__simulationModeForTesting = 'data-only';
+        window.__simulationModeForTesting = simulationMode;
         if (!window.location.search.includes('test_stop=1')) return;
         const hook = (subject, body) => (body ? new Function(subject, 'count', body) : () => false);
         const stop = hook('row', bodies.stop);
@@ -81,12 +90,17 @@ export async function prepare(context, hooks) {
                 };
             }
         });
-    }, bodies);
+    }, { bodies, simulationMode, realDevice });
     const relay = { received: [], connection: 'up' };
+    if (realDevice) await addDeviceRoutes(context, relay);
     await context.route(REDCAP_ENDPOINT, async (route) => {
         if (relay.connection === 'stalled') return;
         if (relay.connection === 'down') {
             await route.abort('internetdisconnected');
+            return;
+        }
+        if (await relay.refuses?.(route.request())) {
+            await route.fulfill({ status: 401, contentType: 'application/json', body: '{"message":"Unauthorized"}' });
             return;
         }
         relay.received.push(route.request().postDataJSON()[0]);
@@ -162,15 +176,17 @@ export async function waitUntilStopped(page) {
  * Runs the first segment of the module at `moduleUrl` until a hook stops or holds it, waits
  * until the journal holds where it got to, and closes it. With `resuming`, it does so to a
  * later segment: it resumes the sitting first, on a page whose URL has later=1 for the hooks.
+ * Returns the sitting's record, the rows the page held (`before`, `firstSegment` of them) and
+ * the trial it stopped at.
  */
 export async function interrupt(context, moduleUrl, { resuming = false } = {}) {
     const page = await context.newPage();
     await page.goto(`${moduleUrl}&test_stop=1${resuming ? '&later=1' : ''}`);
     if (resuming) await page.getByRole('button', { name: 'Resume' }).click();
     const { recordId, stoppedAt } = await waitUntilStopped(page);
-    const firstSegment = await page.evaluate(() => jsPsych.data.get().values().length);
+    const before = await page.evaluate(() => jsPsych.data.get().values());
     await page.close();
-    return { recordId, firstSegment, stoppedAt };
+    return { recordId, before, firstSegment: before.length, stoppedAt };
 }
 
 /** Moves the sitting's last sign of life `ms` into the past (the page is already closed). */
@@ -220,17 +236,38 @@ export async function resume(context, relay, expected, moduleUrl) {
 /** How many rows have every one of `fields`. */
 export const count = (rows, fields) => rows.filter((row) => Object.entries(fields).every(([key, value]) => row[key] === value)).length;
 
+/** Rows as a record holds them: without the screens' HTML (data-handling.js), and as JSON. */
+const asSaved = (rows) => JSON.parse(JSON.stringify(rows.map(({ stimulus, ...row }) => row)));
+
+/**
+ * Expects the uploaded rows to be the rows in memory, field by field: every response, reward,
+ * trial number and segment. The end screen's own row, written after the final save, may be
+ * missing.
+ */
+export function expectSameRows(uploaded, rows) {
+    const lastSaved = uploaded.at(-1).trial_index;
+    expect(uploaded).toEqual(asSaved(rows.filter((row) => row.trial_index <= lastSaved)));
+    expect(rows.length - uploaded.length).toBeLessThanOrEqual(1);
+}
+
+// jsPsych writes these to every row of the sitting each time they change.
+const SITTING_WIDE = /(^|_)(n_warnings|warned)$/;
+
+/** Expects the rows a page held when it was interrupted to be in the record, unchanged. */
+export function expectRowsKept(before, uploaded) {
+    const own = (row) => Object.fromEntries(Object.entries(row).filter(([key]) => !SITTING_WIDE.test(key)));
+    const kept = new Map(uploaded.map((row) => [row.trial_index, own(row)]));
+    expect(before.map((row) => kept.get(row.trial_index))).toEqual(asSaved(before).map(own));
+}
+
 /**
  * The invariants of every resumed sitting: one REDCap record whose final snapshot holds every
- * row in memory (all but the end screen's own, written after the final save), a distinct
- * index for every trial, and a resumption log naming each segment, which every row names.
+ * row in memory, field by field, a distinct index for every trial, and a resumption log naming
+ * each segment, which every row names.
  */
 export function expectOneSitting({ rows, final, records }, recordId) {
     expect(new Set(records.map((record) => record.record_id))).toEqual(new Set([recordId]));
-    const lastSaved = final.rows.at(-1).trial_index;
-    expect(final.rows.map((row) => row.trial_index))
-        .toEqual(rows.filter((row) => row.trial_index <= lastSaved).map((row) => row.trial_index));
-    expect(rows.length - final.rows.length).toBeLessThanOrEqual(1);
+    expectSameRows(final.rows, rows);
     expect(new Set(rows.map((row) => row.trial_index)).size).toBe(rows.length);
     const segments = final.resumption_log.segments.map((segment) => segment.segment);
     expect(segments).toEqual(segments.map((_, k) => k + 1));

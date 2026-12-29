@@ -7,8 +7,10 @@ import {
     expectOneSitting,
     interrupt,
     prepare,
+    readHeartbeat,
     resume,
-    showAfter
+    showAfter,
+    waitUntilStopped
 } from './support/resumption.js';
 
 /**
@@ -19,7 +21,9 @@ import {
  *     with what needs them to have run to their end;
  *   - the card game and its last round carry on at their next block whatever the gap;
  *   - the piggy-bank games number their trials by place, and carry their running totals on;
- *   - a long hide during a piggy-bank game skips the rest of it;
+ *   - a single-block task whose last trial finished counts as done, whatever the gap;
+ *   - a long hide during a piggy-bank game skips the rest of it, for good: closing the page
+ *     before the game has ended does not bring it back;
  *   - the tapping warm-up and the grip tests start again, or count as done once measured,
  *     and the grip games run after a calibration measured in an earlier segment.
  *
@@ -204,6 +208,91 @@ test.describe('resuming Module 2', () => {
         expect(count(rows, { trialphase: 'vigour_test' })).toBe(0);
         expect(final.resumption_log.hides).toEqual([
             expect.objectContaining({ module_element: 5, action: 'skipped_rest_of_game' })
+        ]);
+    });
+
+    test('a long hide during the piggy-bank game\'s last trial skips nothing', async ({ context }) => {
+        const relay = await prepare(context, { hide: `return trial.data?.trialphase === 'vigour_trial' && count('vigour_trial') === 35;` });
+        const page = await context.newPage();
+        await page.goto(`${MODULE_2}&test_stop=1`);
+        await page.waitForFunction(() => window.__hides === 1, null, { timeout: 120000 });
+        await showAfter(page, 31000);
+        const { rows, final } = await runToEnd(page, relay);
+
+        expect(numbers(rows, 'vigour_trial', 'trial_number')).toEqual(oneTo(36));
+        expect(count(rows, { trialphase: 'acceptability_vigour' })).toBe(3);
+        expect(count(rows, { trialphase: 'vigour_test' })).toBe(9);
+        expect(final.resumption_log.skips).toEqual([]);
+        expect(final.resumption_log.hides).toEqual([
+            expect.objectContaining({ module_element: 5, action: 'logged' })
+        ]);
+    });
+
+    test('a piggy-bank game skipped by a long hide stays skipped when the page then closes', async ({ context }) => {
+        // Hidden for 31 s during trial 6, then closed before that trial, and so the game, ended.
+        const sixth = `return trial.data?.trialphase === 'vigour_trial' && count('vigour_trial') === 5;`;
+        const relay = await prepare(context, { hide: sixth, hold: sixth });
+        const page = await context.newPage();
+        await page.goto(`${MODULE_2}&test_stop=1`);
+        await page.waitForFunction(() => window.__hides === 1, null, { timeout: 120000 });
+        const { recordId } = await waitUntilStopped(page);
+        await showAfter(page, 31000);
+        const skipped = { module_element: 5, what: 'rest_of_element', reason: 'hidden_over_30s' };
+        await expect.poll(async () => (await readHeartbeat(page, recordId)).progress.log.skips)
+            .toEqual([expect.objectContaining(skipped)]);
+        await page.close();
+
+        const result = await resume(
+            context, relay, 'the rest of the piggy-bank game is skipped, and the session goes on with the piggy-bank game in the clouds', MODULE_2
+        );
+        const { rows, final } = result;
+        expectOneSitting(result, recordId);
+        // The gap was seconds, but the game was over already.
+        expect(final.resumption_log.segments[1].gap_ms).toBeLessThan(30000);
+        expect(numbers(rows, 'vigour_trial', 'trial_number')).toEqual(oneTo(5));
+        expect(count(rows, { trialphase: 'acceptability_vigour' })).toBe(0);
+        expect(count(rows, { trialphase: 'pit_trial' })).toBe(72);
+        expect(count(rows, { trialphase: 'vigour_test' })).toBe(0);
+        // Logged once, as the hide logged it; the trial cut off meanwhile is named.
+        const ofVigour = final.resumption_log.skips.filter((skip) => skip.module_element === 5);
+        expect(ofVigour).toEqual([
+            expect.objectContaining({ ...skipped, segment: 1 }),
+            expect.objectContaining({ what: 'trial_in_progress', segment: 2, trial: expect.objectContaining({ trial_number: 6 }) })
+        ]);
+    });
+
+    test('the piggy-bank game interrupted after its last trial counts as done, whatever the gap', async ({ context }) => {
+        const relay = await prepare(context, `return row.trialphase === 'vigour_trial' && row.trial_number === 36;`);
+        const { recordId } = await interrupt(context, MODULE_2);
+        await backdateLastAlive(context, recordId, 40000);
+        const result = await resume(
+            context, relay, 'the piggy-bank game had already finished, so the session goes on with the questions about the piggy-bank game', MODULE_2
+        );
+        const { rows, final } = result;
+
+        expectOneSitting(result, recordId);
+        expect(numbers(rows, 'vigour_trial', 'trial_number')).toEqual(oneTo(36));
+        // What needs it still runs.
+        expect(count(rows, { trialphase: 'acceptability_vigour' })).toBe(3);
+        expect(count(rows, { trialphase: 'vigour_test' })).toBe(9);
+        expect(final.resumption_log.skips).toEqual([
+            expect.objectContaining({ module_element: 5, what: 'rest_of_element', reason: 'last_trial_finished' })
+        ]);
+    });
+
+    test('the lottery interrupted on its closing screen counts as done, whatever the gap', async ({ context }) => {
+        const relay = await prepare(context, `return row.trialphase === 'prepilt_conditioning' && row.prepilt_trial === 30;`);
+        const { recordId } = await interrupt(context, MODULE_2);
+        await backdateLastAlive(context, recordId, 40000);
+        const result = await resume(
+            context, relay, 'the lottery had already finished, so the session goes on with the card choosing game', MODULE_2
+        );
+        const { rows, final } = result;
+
+        expectOneSitting(result, recordId);
+        expect(numbers(rows, 'prepilt_conditioning', 'prepilt_trial')).toEqual(oneTo(30));
+        expect(final.resumption_log.skips).toEqual([
+            expect.objectContaining({ module_element: 2, what: 'rest_of_element', reason: 'last_trial_finished' })
         ]);
     });
 

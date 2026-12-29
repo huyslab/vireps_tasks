@@ -11,10 +11,7 @@ export const PIT_RESUME = {
     game: 'piggy-bank game in the clouds',
     reminder: () => `${pressVerb(true)} the piggy bank to shake it. The coins still count, though you will not see them.`,
     timed: true,
-    onLongHide: cutShortOnLongHide({
-        timelineName: PIT_MAIN,
-        isMain: (row) => row.trialphase === 'pit_trial' || row.trialphase === 'dynamometer_pit_trial'
-    })
+    onLongHide: cutShortOnLongHide({ timelineName: PIT_MAIN, plan: planPITResume })
 };
 
 /**

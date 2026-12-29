@@ -531,8 +531,8 @@ export const TaskRegistry = {
      *   revisited   true when the screen already held an answer when it was shown
      *
      * questionnaire_number and n_questionnaires give a questionnaire's place in the task.
-     * One interrupted partway (resumption_log, what: 'rest_of_block', block: its number)
-     * has no rows for its remaining items.
+     * One interrupted partway, the last included, has no rows for its remaining items; it is
+     * named in resumption_log.skips (what: 'rest_of_block', block: its number).
      *
      * The live answers are the rows where navigation === 'forward' and superseded is
      * falsy - exactly one per item_id. Corrections are kept rather than overwritten, so

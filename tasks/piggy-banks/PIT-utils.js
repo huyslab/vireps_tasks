@@ -144,6 +144,7 @@ function PITTrial(settings) {
       // The trial's place in PIT_TRIAL_LIST, 1-72: trials repeat exactly, so only this tells
       // them apart (resume.js)
       pit_trial_number: jsPsych.timelineVariable('pit_trial_number'),
+      n_trials: PIT_TRIAL_LIST.length,
       pit_coin: jsPsych.timelineVariable('coin'),
       trial_duration: jsPsych.timelineVariable('trialDuration'),
       response_time: () => { return trialState.responseTime },

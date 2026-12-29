@@ -16,7 +16,7 @@ export const VIGOUR_RESUME = {
     game: 'piggy-bank game',
     reminder: () => `${pressVerb(true)} the piggy bank to shake coins out of it.`,
     timed: true,
-    onLongHide: cutShortOnLongHide({ timelineName: VIGOUR_MAIN, isMain: (row) => row.trialphase === 'vigour_trial' })
+    onLongHide: cutShortOnLongHide({ timelineName: VIGOUR_MAIN, plan: planVigourResume })
 };
 
 /**

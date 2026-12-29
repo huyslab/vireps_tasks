@@ -234,9 +234,10 @@ device** panel shows its state.
   the live site serves the new manifest. To build the manifest locally, run
   `npm run offline-manifest`.
   `validation/playwright/data-offline-copy.spec.js` tests the copy with it switched on, and
-  `data-offline-modules.spec.js` runs every study module from it with no connection. A
-  picture or sound added to a task must be requested by its exact path: `images//x.png`
-  loads online but is not in the copy.
+  `data-offline-modules.spec.js` runs every study module from it with no connection, and
+  checks each task's trials against `support/full-run.js`: change a task's length, or a
+  module's tasks, and that file needs the same change. A picture or sound added to a task
+  must be requested by its exact path: `images//x.png` loads online but is not in the copy.
 
 See `docs/connectivity-robustness-plan.md` for the wider plan this is part of.
 

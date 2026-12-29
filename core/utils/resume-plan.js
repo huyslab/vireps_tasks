@@ -20,11 +20,14 @@
  *                                               interruption cut it off
  *   { action: 'skip', reason, cutOff? }       - the rest of the element is skipped
  *   { action: 'complete', reason, cutOff? }   - the element's work is done (a calibration
- *                                               stored its value): what is left of it is
- *                                               not shown, and it counts as completed
+ *                                               stored its value, a game's last trial was
+ *                                               over): what is left of it is not shown, and
+ *                                               it counts as completed
  *
  * A trial cut off in one segment never produced a row, so the resumption log keeps it
- * (module-run.js, what: 'trial_in_progress'), and every later plan counts it as done.
+ * (module-run.js, what: 'trial_in_progress'), and every later plan counts it as done. The log
+ * also says when the rest of an element was already skipped (what: 'rest_of_element'), by a
+ * long hide: if the page stops before that element ends, no later plan carries it on.
  */
 
 export const RESUME_GAP_MS = 30 * 1000;
@@ -80,7 +83,7 @@ export function planResume({ elements, contractOf, rows, progress, gapMs }) {
             // is not run again, since it may have shown trials.
             return { action: 'skip', reason: 'not_recorded' };
         }
-        return planElement(element, {
+        const decision = planElement(element, {
             contract: contractOf(element),
             rows: rows.filter((row) => row.module_element === index),
             inProgress: inProgress?.module_element === index ? inProgress : null,
@@ -88,12 +91,29 @@ export function planResume({ elements, contractOf, rows, progress, gapMs }) {
             unit: progress?.unit ?? null,
             gapMs
         });
+        if (!hasSkipped(progress?.log, { module_element: index, what: 'rest_of_element' })) return decision;
+        const { cutOff, blockCutShort } = decision;
+        return {
+            action: 'skip',
+            reason: 'already_skipped',
+            ...(blockCutShort ? { blockCutShort } : {}),
+            ...(cutOff ? { cutOff } : {})
+        };
     });
     return { interrupted: running, elements: plan };
 }
 
+/**
+ * Whether the resumption log has a skip with all of these fields.
+ * @param {Object|null} log
+ * @param {Object} fields - Such as { module_element: 5, what: 'rest_of_element' }.
+ */
+export function hasSkipped(log, fields) {
+    return (log?.skips ?? []).some((skip) => Object.entries(fields).every(([key, value]) => skip[key] === value));
+}
+
 /** The trials of element `index` that earlier segments skipped because they were cut off. */
-function skippedTrials(log, index) {
+export function skippedTrials(log, index) {
     return (log?.skips ?? [])
         .filter((skip) => skip.module_element === index && skip.what === 'trial_in_progress' && skip.trial)
         .map((skip) => skip.trial);
@@ -113,21 +133,26 @@ function planElement(element, { contract, rows, inProgress, skipped, unit, gapMs
 /**
  * The rule for a single-block task: carry on after the last finished trial within 30 s,
  * otherwise skip the rest. A task with no main trial begun yet starts again from its first
- * page.
+ * page. One with no main trial left (interrupted on its completion screen, say) is done,
+ * whatever the gap.
  * @param {Object} input
  * @param {Array<Object>} [input.skipped] - Trials earlier segments skipped as cut off. Only
  *   main trials count: one cut off on an instruction page leaves the task to start again.
  * @param {(row: Object) => boolean} input.isMain - Whether a row (or the trial in
  *   progress) is one of the task's main trials.
+ * @param {(finished: Array<Object>, skipped: Array<Object>) => boolean} input.isOver -
+ *   Whether no main trial is left, given the finished ones and those cut off earlier. A trial
+ *   cut off now is not finished, so it is never over then. See lastPlaceReached.
  * @param {(finished: Array<Object>, cutOff: Object|null, skipped: Array<Object>) => Object}
  *   input.from - Where to carry on: given the finished main trials, the main trial cut off
  *   now, if any, and those cut off earlier.
  */
-export function singleUnitPlan({ rows, inProgress, skipped = [], gapMs, isMain, from }) {
+export function singleUnitPlan({ rows, inProgress, skipped = [], gapMs, isMain, isOver, from }) {
     const finished = rows.filter(isMain);
     const cutOff = inProgress && isMain(inProgress) ? inProgress : null;
     const earlier = skipped.filter(isMain);
     if (finished.length === 0 && !cutOff && earlier.length === 0) return { action: 'restart' };
+    if (!cutOff && isOver(finished, earlier)) return { action: 'complete', reason: 'last_trial_finished' };
     const named = cutOff ? { cutOff } : {};
     if (gapMs > RESUME_GAP_MS) return { action: 'skip', reason: 'gap_over_30s', ...named };
     return { action: 'continue', from: from(finished, cutOff, earlier), ...named };
@@ -150,16 +175,31 @@ export function furthestReached(field) {
 }
 
 /**
+ * For the same tasks' `isOver`: whether the last place was reached. Every main trial also
+ * carries how many there are, so a plan needs nothing but the rows.
+ * @param {string} field - The data field holding a trial's place.
+ * @param {string} totalField - The data field holding how many places there are.
+ * @param {number} [first] - The first place's number.
+ * @returns {(finished: Array<Object>, earlier: Array<Object>) => boolean}
+ */
+export function lastPlaceReached(field, totalField, first = 1) {
+    return (finished, earlier) => [...finished, ...earlier].some((row) => (
+        Number.isInteger(row[field]) && row[field] - first + 1 >= row[totalField]
+    ));
+}
+
+/**
  * The rule for a multi-block task: carry on at the start of the block after the last one
  * begun, whatever the gap. A task interrupted in practice or a quiz carries on at its first
  * block; one interrupted on instruction pages starts again.
  *
- * Interrupted inside a block, the rest of it is skipped (`blockCutShort` names it, for the
- * log), and inside the last block the task ends there. A block whose trials were over (on
- * the summary screen after them, say) is not cut short, and the last one leaves the task
- * done. Tasks under this rule report their blocks (unitStarted, and unitFinished as a
- * block's trials end, in module-run.js): the last block begun is unfinished only while it
- * is still the running unit.
+ * Interrupted inside a block, the rest of it is skipped (`blockCutShort` names it for the
+ * log, whichever block it is), and inside the last block the task ends there. A block whose
+ * trials were over (on the summary screen after them, say) is not cut short, and the last
+ * one leaves the task done. Tasks under this rule report their blocks (unitStarted, and
+ * unitFinished as a block's trials end, in module-run.js): the last block begun is
+ * unfinished only while it is still the running unit. A timed task pauses when the page hides, so its block can stay
+ * the running unit after its last trial finished; `endsBlock` recognises that trial.
  *
  * A block has begun once its first main trial has started, and practice once a practice or
  * quiz trial has: a row, the trial cut off now, or one cut off in an earlier segment. The
@@ -171,8 +211,10 @@ export function furthestReached(field) {
  * @param {number} input.blockCount
  * @param {(row: Object) => number|null} input.blockOf - The main-task block of a row, or null.
  * @param {(row: Object) => boolean} input.isPreparation - Practice and quiz rows.
+ * @param {(row: Object) => boolean} [input.endsBlock] - Whether a main-task row is its block's
+ *   last trial.
  */
-export function blockUnitPlan({ rows, inProgress, skipped = [], unit = null, blockCount, blockOf, isPreparation }) {
+export function blockUnitPlan({ rows, inProgress, skipped = [], unit = null, blockCount, blockOf, isPreparation, endsBlock = () => false }) {
     const counts = (row) => Number.isInteger(blockOf(row)) || isPreparation(row);
     const cutOff = inProgress && counts(inProgress) ? inProgress : null;
     const seen = [...rows, ...skipped, ...(cutOff ? [cutOff] : [])];
@@ -181,11 +223,12 @@ export function blockUnitPlan({ rows, inProgress, skipped = [], unit = null, blo
     const begun = seen.map(blockOf).filter(Number.isInteger);
     if (begun.length > 0) {
         const last = Math.max(...begun);
-        const finished = !(unit?.kind === 'block' && unit.block === last);
+        const finished = !(unit?.kind === 'block' && unit.block === last)
+            || (!cutOff && rows.some((row) => blockOf(row) === last && endsBlock(row)));
         if (last >= blockCount) {
             return finished
                 ? { action: 'complete', reason: 'last_block_finished', ...named }
-                : { action: 'skip', reason: 'last_block_interrupted', ...named };
+                : { action: 'skip', reason: 'last_block_interrupted', blockCutShort: last, ...named };
         }
         return carryOn({ block: last + 1 }, finished ? {} : { blockCutShort: last });
     }

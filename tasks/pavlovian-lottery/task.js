@@ -219,7 +219,7 @@ export function createPavlovianLotteryTimeline(settings) {
     },
     record_data: false, // This trial doesn't record response data
     // Never a row, but the spin it starts is named, for resuming (resume.js).
-    data: { trialphase: 'prepilt_spin', prepilt_trial: jsPsych.timelineVariable('prepilt_trial') },
+    data: { trialphase: 'prepilt_spin', prepilt_trial: jsPsych.timelineVariable('prepilt_trial'), n_trials: PREPILT_CONFIG.sequence.length },
     choices: "NO_KEYS", // No keyboard responses accepted during animation
     trial_duration: function() {
       return PREPILT_CONFIG.CONSTANTS.REEL_SPIN_DURATION;
@@ -409,7 +409,7 @@ export function createPavlovianLotteryTimeline(settings) {
       return PREPILT_CONFIG.CONSTANTS.MAX_RESULT_DISPLAY_TIME;
     },
     save_timeline_variables: true, // Save trial variables for data analysis
-    data: { trialphase: 'prepilt_conditioning', prepilt_trial: jsPsych.timelineVariable('prepilt_trial') },
+    data: { trialphase: 'prepilt_conditioning', prepilt_trial: jsPsych.timelineVariable('prepilt_trial'), n_trials: PREPILT_CONFIG.sequence.length },
     on_load: function () {
       const trialStart = performance.now();
 

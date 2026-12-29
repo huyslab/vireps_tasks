@@ -124,7 +124,8 @@ test('go/no-go carries on at the next block whatever the gap, and ends if the la
 
     const block2 = [...block1, row(3, { trialphase: 'go_no_go', block: 2, trial: 1 })];
     const inBlock2 = plan({ rows: block2, progress: { outcomes, element: 3, unit: { kind: 'block', block: 2 } } });
-    assert.deepEqual(inBlock2.elements[3], { action: 'skip', reason: 'last_block_interrupted' });
+    // Block 2 is named too, though the game ends there.
+    assert.deepEqual(inBlock2.elements[3], { action: 'skip', reason: 'last_block_interrupted', blockCutShort: 2 });
 
     // Once block 2's trials were over (its unit finished), the game was done.
     const afterBlock2 = plan({ rows: block2, progress: { outcomes, element: 3, unit: null } });
@@ -144,7 +145,7 @@ test('go/no-go counts a block as begun at its first trial, not at the screens be
     const firstTrial = { index: index, module_element: 3, trialphase: 'go_no_go', block: 2, trial: 1 };
     const inFirstTrial = plan({ rows: block1, progress: { outcomes, element: 3, unit: { kind: 'block', block: 2 }, trial: firstTrial } });
     // The trial cut off is named, for the log, though the game ends there.
-    assert.deepEqual(inFirstTrial.elements[3], { action: 'skip', reason: 'last_block_interrupted', cutOff: firstTrial });
+    assert.deepEqual(inFirstTrial.elements[3], { action: 'skip', reason: 'last_block_interrupted', blockCutShort: 2, cutOff: firstTrial });
 });
 
 test('go/no-go interrupted in practice or the quiz goes to its first block; on instruction pages it starts again', () => {
@@ -187,7 +188,7 @@ test('go/no-go remembers practice begun in an earlier segment through a second i
     const block2Start = { index: 42, module_element: 3, trialphase: 'go_no_go', block: 2, trial: 1 };
     const later = { skips: [{ module_element: 3, what: 'trial_in_progress', trial: block2Start }] };
     const afterBlock2 = plan({ rows: block1, progress: { outcomes, element: 3, unit: { kind: 'block', block: 2 }, log: later } });
-    assert.deepEqual(afterBlock2.elements[3], { action: 'skip', reason: 'last_block_interrupted' });
+    assert.deepEqual(afterBlock2.elements[3], { action: 'skip', reason: 'last_block_interrupted', blockCutShort: 2 });
 });
 
 test('ratings carry on at the next item within 30 s and are skipped after', () => {
@@ -270,4 +271,63 @@ test('the structure fingerprint follows the trial sequence and ignores code', ()
     assert.equal(a, structureFingerprint(build([{ trial: 0, feedback_right: 1, block: 1 }], () => 2)));
     assert.notEqual(a, structureFingerprint(build([{ block: 1, trial: 0, feedback_right: 0.01 }], () => 1)));
     assert.match(a, /^[0-9a-f]{8}$/);
+});
+
+test('a squirrel game with all its trials done counts as finished, whatever the gap', () => {
+    index = 0;
+    // The game ends at its limit (n_trials, on every row) or when its blocks run out.
+    const rows = reversalRows(40).map((trial) => ({ ...trial, n_trials: 40 }));
+    const progress = { outcomes: { 0: OUTCOME.COMPLETED }, element: 1, trial: null };
+    for (const gapMs of [5_000, 3_600_000]) {
+        const result = plan({ rows, progress, gapMs });
+        assert.deepEqual(result.elements[1], { action: 'complete', reason: 'last_trial_finished' });
+        // So its ratings follow.
+        assert.equal(willRunAfterResume(MODULE_1, result.elements, 2), true);
+    }
+    // One trial short of the limit, it is not.
+    const short = plan({ rows: rows.slice(0, 39), progress, gapMs: 31_000 });
+    assert.deepEqual(short.elements[1], { action: 'skip', reason: 'gap_over_30s' });
+    // A trial cut off earlier does not bring the limit nearer: the game counts finished ones.
+    const earlier = { index: 90, module_element: 1, trialphase: 'reversal', block: 9, trial: 0, n_trials: 40 };
+    const log = { skips: [{ module_element: 1, what: 'trial_in_progress', trial: earlier }] };
+    assert.equal(plan({ rows: rows.slice(0, 39), progress: { ...progress, log } }).elements[1].action, 'continue');
+});
+
+test('go/no-go interrupted after a block\'s last trial, its block still open, has nothing cut short', () => {
+    index = 0;
+    const outcomes = { 0: 'completed', 1: 'completed', 2: 'completed' };
+    const block = (b) => Array.from({ length: 4 }, (_, k) => row(3, { trialphase: 'go_no_go', block: b, trial: k + 1, n_block_trials: 4 }));
+    const open = (b) => ({ outcomes, element: 3, unit: { kind: 'block', block: b } });
+    const block1 = block(1);
+    // The game pauses when the page hides, so the block is not closed once its last trial ends.
+    assert.deepEqual(plan({ rows: block1, progress: open(1) }).elements[3], { action: 'continue', from: { block: 2 } });
+    const both = [...block1, ...block(2)];
+    assert.deepEqual(plan({ rows: both, progress: open(2) }).elements[3], { action: 'complete', reason: 'last_block_finished' });
+    // Its last trial cut off before it finished: that block was cut short.
+    const cutOff = { index, module_element: 3, trialphase: 'go_no_go', block: 2, trial: 4, n_block_trials: 4 };
+    assert.deepEqual(
+        plan({ rows: both.slice(0, -1), progress: { ...open(2), trial: cutOff } }).elements[3],
+        { action: 'skip', reason: 'last_block_interrupted', blockCutShort: 2, cutOff }
+    );
+});
+
+test('a people game skipped by a long hide stays skipped when the page closes before it ends', () => {
+    index = 0;
+    const outcomes = { 0: 'completed', 1: 'completed', 2: 'completed' };
+    const rows = [1, 2].flatMap((b) => [1, 2, 3].map((n) => row(3, { trialphase: 'go_no_go', block: b, trial: n, n_block_trials: 120 })));
+    const log = { skips: [
+        { module_element: 3, what: 'rest_of_block', block: 2, reason: 'hidden_over_30s' },
+        { module_element: 3, what: 'rest_of_element', reason: 'hidden_over_30s' }
+    ] };
+    const result = plan({ rows, progress: { outcomes, element: 3, unit: { kind: 'block', block: 2 }, log }, gapMs: 2_000 });
+    assert.deepEqual(result.elements[3], { action: 'skip', reason: 'already_skipped', blockCutShort: 2 });
+    assert.equal(willRunAfterResume(MODULE_1, result.elements, 4), false);
+});
+
+test('ratings all answered count as done, whatever the gap', () => {
+    index = 0;
+    const outcomes = { 0: 'completed', 1: 'completed' };
+    const rows = [0, 1, 2].map((n) => row(2, { trialphase: 'acceptability_reversal', item_index: n, n_items: 3 }));
+    assert.deepEqual(plan({ rows, progress: { outcomes, element: 2 }, gapMs: 31_000 }).elements[2], { action: 'complete', reason: 'last_trial_finished' });
+    assert.deepEqual(plan({ rows: rows.slice(0, 2), progress: { outcomes, element: 2 }, gapMs: 31_000 }).elements[2], { action: 'skip', reason: 'gap_over_30s' });
 });

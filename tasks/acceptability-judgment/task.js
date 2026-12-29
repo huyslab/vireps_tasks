@@ -103,8 +103,8 @@ export function createAcceptabilityTimeline(settings) {
             n_items: questions.length,
             progress_label: `${game} - ${index + 1} / ${questions.length}`,
             options: question.options,
-            // item_index in data too, so an item cut off by an interruption is identified.
-            data: { trialphase: `acceptability_${settings.task_name}`, item_index: index },
+            // Its place in data too, so an item cut off by an interruption is identified.
+            data: { trialphase: `acceptability_${settings.task_name}`, item_index: index, n_items: questions.length },
             // The ratings are otherwise only saved by the next task's first checkpoint.
             ...(index === questions.length - 1
                 ? { on_finish: () => updateState(`acceptability_${settings.task_name}_end`) }

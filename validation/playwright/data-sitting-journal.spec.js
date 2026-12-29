@@ -20,14 +20,19 @@ import { expect, test } from '@playwright/test';
 const REDCAP_ENDPOINT = 'https://7vv2kgkas9.execute-api.eu-north-1.amazonaws.com/Prod/redcap';
 const START = '2026-12-12T10:00:00Z';
 
-/** Opens the experiment page as a blank harness, with a relay that fails until told otherwise. */
-async function openHarness(context, page, { url = '/experiment.html?participant_id=invalid', collect = true } = {}) {
-    await context.addInitScript((forceOnline) => {
-        window.__redcapDeviceStatusForTesting = { approved: true, verified: true };
+/**
+ * Opens the experiment page as a blank harness, with a relay that fails until told otherwise.
+ * With `launcherApproved: false`, the launcher finds the device confirmed unapproved.
+ */
+async function openHarness(context, page, { url = '/experiment.html?participant_id=invalid', collect = true, launcherApproved = true } = {}) {
+    await context.addInitScript(({ forceOnline, launcherApproved }) => {
+        window.__redcapDeviceStatusForTesting = launcherApproved || !location.pathname.endsWith('/index.html')
+            ? { approved: true, verified: true }
+            : { approved: false, reason: 'not-approved' };
         window.__forceOnlineRedcapForTesting = forceOnline;
         window.__redcapRetryDelayMsForTesting = 60000;
         window.__redcapDeviceSignerForTesting = async () => ({});
-    }, collect);
+    }, { forceOnline: collect, launcherApproved });
     const relay = { failing: true, received: [] };
     await context.route(REDCAP_ENDPOINT, async (route) => {
         if (!relay.failing) relay.received.push(route.request().postDataJSON()[0]);
@@ -482,15 +487,10 @@ test.describe('recovery never replaces what REDCap holds', () => {
     });
 
     test('a device confirmed unapproved uploads nothing from the launcher, recovered or not', async ({ context, page }) => {
-        const relay = await openHarness(context, page);
+        const relay = await openHarness(context, page, { launcherApproved: false });
         const recordId = await runSitting(page, ['trial', 'checkpoint', 'trial']);
         await expect.poll(async () => (await queuedRecords(page)).length).toBe(1);
 
-        await context.addInitScript(() => {
-            if (location.pathname.endsWith('/index.html')) {
-                window.__redcapDeviceStatusForTesting = { approved: false, reason: 'not-approved' };
-            }
-        });
         relay.failing = false;
         await page.goto('/index.html');
         const unsent = page.locator('#unsentDataStatus');

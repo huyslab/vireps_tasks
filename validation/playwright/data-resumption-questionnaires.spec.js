@@ -126,6 +126,10 @@ test.describe('resuming the Questionnaires module', () => {
         expect(skipsOf(result.final, 'rest_of_element')).toEqual([
             expect.objectContaining({ module_element: 1, reason: 'last_block_interrupted' })
         ]);
+        // Logged as any other interrupted questionnaire is.
+        expect(skipsOf(result.final, 'rest_of_block')).toEqual([
+            expect.objectContaining({ module_element: 1, block: 4, reason: 'interrupted' })
+        ]);
     });
 
     test('interrupted on the last completion screen, the questions count as done', async ({ context }) => {
@@ -138,6 +142,7 @@ test.describe('resuming the Questionnaires module', () => {
         expect(skipsOf(result.final, 'rest_of_element')).toEqual([
             expect.objectContaining({ module_element: 1, reason: 'last_block_finished' })
         ]);
+        expect(skipsOf(result.final, 'rest_of_block')).toEqual([]);
     });
 
     test('answers corrected before a crash stay corrected, saved already or not', async ({ context }) => {

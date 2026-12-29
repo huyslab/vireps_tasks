@@ -21,13 +21,14 @@ import {
 import {
   elementCutShort,
   noteSkipped,
+  reachedIn,
   reminderTrial,
   requestReminder,
   unitFinished,
   unitStarted,
 } from '@utils/module-run.js';
 import { prepareGoNoGoInstructions } from './instructions.js';
-import { GO_NO_GO_BLOCK_COUNT, GO_NO_GO_PREPARATION } from './resume.js';
+import { endsGoNoGoBlock, GO_NO_GO_BLOCK_COUNT, GO_NO_GO_PREPARATION } from './resume.js';
 
 // The part of the game running now (its practice, or a block), so a long hide can skip
 // the rest of it (goNoGoLongHide). Only one is active at a time.
@@ -249,6 +250,7 @@ export async function createGoNoGoTimeline(settings) {
             trialphase: 'go_no_go',
             block: blockNumber,
             trial: jsPsych.timelineVariable('trial_in_block'),
+            n_block_trials: trials.length,
             cue: jsPsych.timelineVariable('cue'),
             cue_id: jsPsych.timelineVariable('cue_id'),
             valence: jsPsych.timelineVariable('valence'),
@@ -294,25 +296,23 @@ export async function createGoNoGoTimeline(settings) {
  * The page was hidden for over 30 s mid-game (decision 4): the game is timed, so this
  * counts as an interruption. The rest of the block is skipped and the next block opens
  * with the reminder; in the last block, the rest of the game is skipped. In practice or the
- * quiz the game goes on to block 1. On the instruction pages, and on a block's reminder or
- * prompts before its first trial, it is only logged.
+ * quiz the game goes on to block 1. It is only logged when it skips nothing: on the
+ * instruction pages, on a block's reminder or prompts before its first trial, and during the
+ * block's last trial, which always finishes; the next block then opens with the reminder.
  * @returns {string} What was done, for the resumption log.
  */
 export function goNoGoLongHide({ unit, index, trial }) {
   if (unit?.kind === 'block') {
     // A block begins with its first trial. Hidden on its reminder or a prompt before that,
     // none of its stimuli were shown, so nothing of it is skipped.
-    const begun = jsPsych.data.get().values().some((row) => (
-      row.module_element === index && row.trialphase === 'go_no_go' && row.block === unit.block
-    )) || (trial?.module_element === index && trial.trialphase === 'go_no_go' && trial.block === unit.block);
-    if (!begun) return 'logged';
+    const { rows, running } = reachedIn(index, trial);
+    const inBlock = [...rows, ...running].filter((row) => row.trialphase === 'go_no_go' && row.block === unit.block);
+    if (inBlock.length === 0) return 'logged';
     const last = unit.block >= GO_NO_GO_BLOCK_COUNT;
-    if (last) {
-      elementCutShort(index, { what: 'rest_of_element', block: unit.block, reason: 'hidden_over_30s' });
-    } else {
-      noteSkipped(index, { what: 'rest_of_block', block: unit.block, reason: 'hidden_over_30s' });
-      requestReminder(index);
-    }
+    if (!last) requestReminder(index);
+    if (inBlock.some(endsGoNoGoBlock)) return 'logged';
+    noteSkipped(index, { what: 'rest_of_block', block: unit.block, reason: 'hidden_over_30s' });
+    if (last) elementCutShort(index, { what: 'rest_of_element', reason: 'hidden_over_30s' });
     jsPsych.abortTimelineByName(GO_NO_GO_UNIT);
     return last ? 'skipped_rest_of_game' : 'skipped_rest_of_block';
   }

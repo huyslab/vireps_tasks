@@ -1,4 +1,4 @@
-import { OUTCOME, RESUME_GAP_MS } from './resume-plan.js';
+import { hasSkipped, OUTCOME, RESUME_GAP_MS, skippedTrials, trialInProgress } from './resume-plan.js';
 import { recordProgress } from './sitting-journal.js';
 
 /**
@@ -112,9 +112,10 @@ function elementSkipped(index, reason) {
 /**
  * Applies a resume plan (resume-plan.js) to the run: the interrupted element, if skipped,
  * ended CUT_SHORT; if complete, it ended COMPLETED; if carried on, it opens with the
- * reminder screen, and the rest of a block it cut short is logged. The trial the
- * interruption cut off is logged in every case, so it is on record and later plans never
- * show it either. One still to come back up is pending until it does.
+ * reminder screen. A block cut short is logged whether the task carries on after it or
+ * ends there, and the trial the interruption cut off in every case, so it is on record and
+ * later plans never show it either. What a long hide skipped is in the log already, and is
+ * not logged twice. One still to come back up is pending until it does.
  * @param {{interrupted: number|null, elements: Array<Object>}} plan
  */
 function applyResumePlan(plan) {
@@ -125,17 +126,18 @@ function applyResumePlan(plan) {
             task: state.elements[index]?.name ?? null,
             ...details
         });
+        const logOnce = (skip, reason) => {
+            if (!hasSkipped(state.log, { module_element: index, ...skip })) log({ ...skip, reason });
+        };
         if (decision.action in ended && !state.outcomes[index]) {
             state.outcomes[index] = ended[decision.action];
-            log({ what: 'rest_of_element', reason: decision.reason });
+            logOnce({ what: 'rest_of_element' }, decision.reason);
+        }
+        if (Number.isInteger(decision.blockCutShort)) {
+            logOnce({ what: 'rest_of_block', block: decision.blockCutShort }, 'interrupted');
         }
         if (decision.action === 'restart' || decision.action === 'continue') state.pending = index;
-        if (decision.action === 'continue') {
-            state.reminderFor = index;
-            if (Number.isInteger(decision.blockCutShort)) {
-                log({ what: 'rest_of_block', block: decision.blockCutShort, reason: 'interrupted' });
-            }
-        }
+        if (decision.action === 'continue') state.reminderFor = index;
         if (decision.cutOff) {
             log({ what: 'trial_in_progress', reason: 'cut_off_by_interruption', trial: decision.cutOff });
         }
@@ -260,9 +262,8 @@ function reminderTrial(index, contract, config) {
     };
 }
 
-// jsPsych's TimelineNodeStatus.PAUSED and COMPLETED (not exported by its build).
+// jsPsych's TimelineNodeStatus.PAUSED (not exported by its build).
 const TIMELINE_PAUSED = 2;
-const TIMELINE_COMPLETED = 3;
 let hide = null;
 let watchingHides = false;
 
@@ -316,26 +317,41 @@ function watchLongHides() {
 }
 
 /**
+ * What a long hide finds of element `index`: its rows, and the trial still running from when
+ * the page hid, if it has not finished meanwhile.
+ * @param {number} index
+ * @param {Object|null} trial - The last trial to start before the page hid.
+ * @returns {{rows: Array<Object>, running: Array<Object>}}
+ */
+function reachedIn(index, trial) {
+    const all = window.jsPsych.data.get().values();
+    const started = trial?.module_element === index ? trialInProgress(all, trial) : null;
+    return { rows: all.filter((row) => row.module_element === index), running: started ? [started] : [] };
+}
+
+/**
  * The long-hide rule for a timed single-block task (decision 4), for its contract's
  * `onLongHide`: once its main trials have begun, a hide over 30 s skips the rest of it,
  * as a gap over 30 s would on resume. It is only logged when there is nothing to skip:
- * before the main trials (instructions, practice, the reminder of a resumed task) and
- * after the last of them.
+ * before the main trials (instructions, practice, the reminder of a resumed task), and
+ * during or after the last of them, since the trial the page hid during always finishes.
  * @param {Object} options
  * @param {string} options.timelineName - The name of the timeline holding the main trials,
- *   one child per trial, aborted to skip the rest of them.
- * @param {(row: Object) => boolean} options.isMain - Whether a row, or the trial the page
- *   hid during, is one of the main trials.
+ *   aborted to skip the rest of them.
+ * @param {Function} options.plan - The task's resume plan, which knows its main trials.
  * @returns {(hide: {index: number, trial: Object|null}) => string}
  */
-function cutShortOnLongHide({ timelineName, isMain }) {
+function cutShortOnLongHide({ timelineName, plan }) {
     return ({ index, trial }) => {
-        // jsPsych creates a timeline's children as it starts, and runs them in order.
-        const main = window.jsPsych.timeline?.getActiveTimelineByName(timelineName);
-        if (!main || main.children.at(-1)?.status === TIMELINE_COMPLETED) return 'logged';
-        const begun = window.jsPsych.data.get().values().some((row) => row.module_element === index && isMain(row))
-            || (trial?.module_element === index && isMain(trial));
-        if (!begun) return 'logged';
+        if (!window.jsPsych.timeline?.getActiveTimelineByName(timelineName)) return 'logged';
+        const { rows, running } = reachedIn(index, trial);
+        const { action } = plan({
+            rows,
+            inProgress: null,
+            skipped: [...skippedTrials(state.log, index), ...running],
+            gapMs: Infinity
+        });
+        if (action !== 'skip') return 'logged';
         elementCutShort(index, { what: 'rest_of_element', reason: 'hidden_over_30s' });
         window.jsPsych.abortTimelineByName(timelineName);
         return 'skipped_rest_of_game';
@@ -344,6 +360,7 @@ function cutShortOnLongHide({ timelineName, isMain }) {
 
 export {
     cutShortOnLongHide,
+    reachedIn,
     moduleRunProgress,
     applyResumePlan,
     noteSkipped,

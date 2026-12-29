@@ -118,6 +118,7 @@ function piggyBankTrial(settings) {
             trialphase: 'dynamometer_vigour_trial',
             // The trial's place in VIGOUR_TRIALS, 1-27 (resume.js)
             trial_number: jsPsych.timelineVariable('trial_number'),
+            n_trials: VIGOUR_TRIALS.length,
             trial_duration: jsPsych.timelineVariable('trialDuration'),
             responseTime:     () => trialState.responseTime,
             viewport_width:   () => trialState.viewportWidth,

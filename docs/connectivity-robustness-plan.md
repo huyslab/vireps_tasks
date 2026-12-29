@@ -201,6 +201,12 @@ connection that stalled, the module stuck on the loading screen before the game,
 preloads have no time limit of their own. Screens that a simulated participant never
 reaches, such as warnings, are not covered.
 
+Each run is checked task by task, against the study's design written out in
+`support/full-run.js`: every module element ran to its end, and every task has all its
+trials, numbered in order, with their responses and rewards. A changed design has to be
+changed there too. Once the connection is back, the uploaded record must equal the page's
+rows field by field. So must the record of every resumed sitting (`expectOneSitting`).
+
 **A7. "Offline ready" panel on the launcher.** It shows the app version cached, assets
 cached per module (sessions 1-5), and the unsent-data count. A **Prepare this device**
 button fills the cache. Staff run it at the start of the day on good Wi-Fi; the SOP
@@ -503,7 +509,18 @@ task has a resume contract (`isModuleResumable`). Where the build departs from C
 - **Logging (C7).** `resumption_log` has `segments` (start time, app and offline-copy
   versions, gap, interrupted element, the plan's actions, a later segment's device
   info), `skips` (element, reason, what) and `hides`. Every row of a module run has
-  `segment`. The record's top-level `device_info` stays the first segment's.
+  `segment`. The record's top-level `device_info` stays the first segment's. In `skips`,
+  `what` is one of:
+  - `rest_of_block`, with `block`: a block cut short. Every such block has one, the last
+    included, in every multi-block task, whether an interruption or a long hide did it.
+    (Releases up to 1.4.1 gave an interrupted last block a `rest_of_element` entry only,
+    with reason `last_block_interrupted`, or `hidden_over_30s` in the people game.)
+  - `rest_of_element`: what was left of a task was not run. `reason` says whether the task
+    was cut short (`gap_over_30s`, `hidden_over_30s`, `last_block_interrupted`,
+    `changed_since_interruption`) or already done (`measured`, `last_block_finished`,
+    `last_trial_finished`).
+  - `trial_in_progress`, with `trial`: the trial on screen when the page closed.
+  - `element`: a later element left out, because what it rates or needs was cut short.
 - **Legacy (C8).** The squirrel game's `window.last_state` slicing is gone. `resumption.js`
   went with Module 2 (below).
 - **Tests (D4-D6).** `validation/playwright/data-resumption.spec.js` interrupts Module 1
@@ -515,8 +532,10 @@ task has a resume contract (`isModuleResumable`). Where the build departs from C
   - a trial cut off before its response is never shown again, after one interruption or
     two;
   - the people game interrupted on its instruction pages starts again, practice included;
+  - a squirrel game interrupted after its last trial counts as done, whatever the gap, and
+    is rated;
   - a long hide skips the rest of the people-game block it happened in, and only that
-    block, even when it came during the block's last trial or on the next block's
+    block: nothing if it came during the block's last trial or on the next block's
     reminder;
   - a people game whose practice had begun goes on to block 1 after a second
     interruption;
@@ -551,11 +570,14 @@ module. Where the build departs from C1-C8, or from Module 1:
   - Single-block tasks follow the 30 s rule: the lottery, the piggy-bank games (vigour,
     PIT, and both with the grip) and the piggy-bank choices (`vigour_test`). Each trial
     carries its place in the task's fixed list (`prepilt_trial`, `trial_number`,
-    `pit_trial_number`). A resumed task carries on after the furthest place reached, by
-    place and not by stimulus, because PIT repeats trials exactly. The module-level
-    counters these numbers came from are gone. So are the counts of rows across the
-    whole store that drove the vigour test's save, the test's confidence schedule and the
-    warm-up's retakes.
+    `pit_trial_number`) and how many there are (`n_trials`; the ratings, `n_items`). A
+    resumed task carries on after the furthest place reached, by place and not by stimulus,
+    because PIT repeats trials exactly. One whose last trial had finished, on its closing
+    screen say, counts as done whatever the gap (`complete`, reason `last_trial_finished`),
+    so what needs it follows. The squirrel game (Module 1) follows the same rule, by its
+    number of finished trials. The module-level counters these numbers came from are gone.
+    So are the counts of rows across the whole store that drove the vigour test's save, the
+    test's confidence schedule and the warm-up's retakes.
   - Restart-or-done (decisions 9 and 10): the tapping warm-up, the grip speed test and
     the grip strength test start again from their first screen. If they already had their
     measurement, a new plan action, `complete`, marks them done (a `rest_of_element` skip,
@@ -586,8 +608,9 @@ module. Where the build departs from C1-C8, or from Module 1:
   trials have begun, a hide over 30 s skips the rest of it, and so what needs it (its
   ratings; after vigour, the choices). Before that a long hide is only logged
   (`cutShortOnLongHide`, `core/utils/module-run.js`), as it is on a resumed game's
-  reminder and after its last trial: only a running main timeline with trials left is
-  cut short.
+  reminder and during or after its last trial: only a game with trials left to start is
+  cut short. The skip is final. If the page closes before the game has ended, the next
+  page finds it in the log and does not carry the game on, however short the gap.
 - **Simulation.** Module 2 now completes in jsPsych's data-only simulation, which it could
   not before. `on_load` handlers that draw return early when nothing is displayed
   (`simulatingWithoutDisplay`), and the grip tests return fixed simulated measurements.
@@ -612,7 +635,10 @@ module. Where the build departs from C1-C8, or from Module 1:
   - the lottery and vigour back within 30 s carry on at their next trial, vigour with its
     totals intact; vigour after 30 s is skipped with its ratings and the choices;
   - a PIT trial cut off is not shown again, though an identical later trial is;
-  - a long hide in vigour skips the rest of it;
+  - vigour and the lottery interrupted after their last trial count as done, whatever the
+    gap, and vigour is rated;
+  - a long hide in vigour skips the rest of it, still so if the page then closes, and
+    nothing if it came during the last trial;
   - the card game and its last round carry on at their next block;
   - the tapping warm-up starts again until measured and counts as done after;
   - the grip games run after a speed test measured before the interruption, in a new
@@ -630,7 +656,7 @@ whose four questionnaires are its blocks.
 - **Units.**
   - Interrupted partway through a questionnaire, its remaining items are skipped (a
     `rest_of_block` skip) and the next one follows, whatever the gap. Interrupted partway
-    through STAXI-2, the last, the task ends there.
+    through STAXI-2, the last, the task ends there, with the same `rest_of_block` skip.
   - A questionnaire begins at its first item. Interrupted on its opening instructions, it
     still runs in full.
   - It ends when its completion screen is first reached. Interrupted there, or after
@@ -691,6 +717,14 @@ Playwright, using `context.setOffline()`, `page.route()` to fail or stall assets
 (`validation/unit/resume-plan.test.js`), and every resumption test depends on it, because a
 task whose rebuild differs is skipped. Outages are simulated by stopping or freezing the
 site's server, because `context.setOffline()` does not reach a service worker's requests.
+
+Most of these tests use simulated participants and stand-ins for the device's approval and
+signatures. One uses neither: a tablet enrols, fills its copy, and then its relay stops
+answering. A participant with a study code plays the squirrel game by tapping, and the page
+is reloaded mid-game. Each start waits its 5 s for the relay, then goes on without it, so
+the resume is offered about 5 s into the 30. When the relay answers again, what was
+collected uploads, and the mock relay checks every signature as the real one does
+(`support/device-relay.js`).
 
 Then a field drill on a study tablet: toggle Wi-Fi during each task, force-stop the app
 mid-block, relaunch from the icon.

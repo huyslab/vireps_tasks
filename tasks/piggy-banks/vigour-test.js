@@ -106,6 +106,7 @@ const postVigourTrial = () => ({
     trialphase: 'vigour_test',
     // The pair's place in POST_VIGOUR_PAIRS, 1-9
     trial_number: jsPsych.timelineVariable('trial_number'),
+    n_trials: POST_VIGOUR_PAIRS.length,
     left_magnitude: () => jsPsych.evaluateTimelineVariable('pair').left.magnitude,
     left_ratio: () => jsPsych.evaluateTimelineVariable('pair').left.ratio,
     right_magnitude: () => jsPsych.evaluateTimelineVariable('pair').right.magnitude,

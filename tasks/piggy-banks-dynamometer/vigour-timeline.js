@@ -18,10 +18,7 @@ export const GRIP_VIGOUR_RESUME = {
     game: 'piggy-bank game with the grip',
     reminder: () => 'Squeeze the grip quickly to shake coins out of the piggy bank.',
     timed: true,
-    onLongHide: cutShortOnLongHide({
-        timelineName: GRIP_VIGOUR_MAIN,
-        isMain: (row) => row.trialphase === 'dynamometer_vigour_trial'
-    })
+    onLongHide: cutShortOnLongHide({ timelineName: GRIP_VIGOUR_MAIN, plan: planGripVigourResume })
 };
 
 export function createDynamometerVigourTimeline(settings) {

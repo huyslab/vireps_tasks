@@ -198,6 +198,7 @@ function piggyBankTrial(settings) {
       trialphase: 'vigour_trial',
       // The trial's place in VIGOUR_TRIALS, 1-36 (resume.js)
       trial_number: jsPsych.timelineVariable('trial_number'),
+      n_trials: VIGOUR_TRIALS.length,
       trial_duration: jsPsych.timelineVariable('trialDuration'),
       // Trial-specific data functions
       responseTime: () => { return trialState.responseTime },

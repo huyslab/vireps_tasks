@@ -87,6 +87,8 @@ function generateReversalBlocks(settings) {
                                 data: {
                                     block: jsPsych.timelineVariable('block'),
                                     trial: jsPsych.timelineVariable('trial'),
+                                    // The game's length, across its blocks (./resume.js)
+                                    n_trials: settings.n_trials,
                                     trialphase: "reversal"
                                 },
                                 // Show the progress line from the first trial, before any are done

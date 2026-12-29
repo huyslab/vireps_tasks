@@ -93,7 +93,7 @@ test('the card game carries on at the next block whatever the gap, and ends if i
     assert.deepEqual(decisionAt('PILT', { rows, unit: { kind: 'block', block: 3 } }), { action: 'continue', from: { block: 3 } });
 
     const all = [practice, ...Array.from({ length: 15 }, (_, b) => block(b + 1)).flat()];
-    assert.deepEqual(decisionAt('PILT', { rows: all, unit: { kind: 'block', block: 15 } }), { action: 'skip', reason: 'last_block_interrupted' });
+    assert.deepEqual(decisionAt('PILT', { rows: all, unit: { kind: 'block', block: 15 } }), { action: 'skip', reason: 'last_block_interrupted', blockCutShort: 15 });
     // On the last summary, the game is done, and its ratings follow.
     const done = planAt('PILT', { rows: all, trial: summary });
     assert.deepEqual(done.elements[pilt], { action: 'complete', reason: 'last_block_finished' });
@@ -121,7 +121,7 @@ test('the post-learning test carries on at its next block, the Pavlovian block c
     const last = row(test, { trialphase: 'pilt_test', block: 4, trial: 1, test_block: 5, n_test_blocks: 5 });
     assert.deepEqual(
         decisionAt('post_PILT_test', { rows: [...pavlovian, last], unit: { kind: 'block', block: 5 } }),
-        { action: 'skip', reason: 'last_block_interrupted' }
+        { action: 'skip', reason: 'last_block_interrupted', blockCutShort: 5 }
     );
     const instructions = row(test, { trialphase: 'post-pilt_test_test_instructions' });
     assert.deepEqual(decisionAt('post_PILT_test', { rows: [instructions] }), { action: 'restart' });
@@ -176,4 +176,68 @@ test('a grip game runs after its calibration counts as done, and not after one c
     assert.equal(willRunAfterResume(ELEMENTS, cutShort.elements, vigour + 1), false);
     assert.equal(willRunAfterResume(ELEMENTS, cutShort.elements, at('vigour_test')), false);
     assert.equal(willRunAfterResume(ELEMENTS, cutShort.elements, at('PIT')), true);
+});
+
+// Each single-block task's main trials, numbered 1-n, every row carrying n.
+const NUMBERED = [
+    ['pavlovian_lottery', 'prepilt_conditioning', 'prepilt_trial', 30],
+    ['vigour', 'vigour_trial', 'trial_number', 36],
+    ['dynamometer_vigour', 'dynamometer_vigour_trial', 'trial_number', 27],
+    ['PIT', 'pit_trial', 'pit_trial_number', 72],
+    ['vigour_test', 'vigour_test', 'trial_number', 9]
+];
+
+test('a single-block task whose last trial finished is done, whatever the gap, and what needs it runs', () => {
+    for (const [name, trialphase, field, n] of NUMBERED) {
+        index = 0;
+        const element = at(name);
+        const rows = Array.from({ length: n }, (_, k) => row(element, { trialphase, [field]: k + 1, n_trials: n }));
+        // On the task's closing screen, or between its last trial and its end.
+        const closing = { index, module_element: element, trialphase: 'closing_screen' };
+        for (const trial of [closing, { index: index - 1, module_element: element, ...rows.at(-1) }]) {
+            for (const gapMs of [5_000, 3_600_000]) {
+                assert.deepEqual(decisionAt(name, { rows, trial, gapMs }), { action: 'complete', reason: 'last_trial_finished' }, name);
+            }
+        }
+        // Its last trial still on screen when the page closed: the 30 s rule holds.
+        const cutOff = { index: index - 1, module_element: element, trialphase, [field]: n, n_trials: n };
+        const unfinished = rows.slice(0, -1);
+        assert.deepEqual(decisionAt(name, { rows: unfinished, trial: cutOff, gapMs: 31_000 }), { action: 'skip', reason: 'gap_over_30s', cutOff }, name);
+        assert.equal(decisionAt(name, { rows: unfinished, trial: cutOff }).action, 'continue', name);
+        // Cut off in an earlier segment, which had no trial left to run: done.
+        const log = { skips: [{ module_element: element, what: 'trial_in_progress', trial: cutOff }] };
+        assert.deepEqual(decisionAt(name, { rows: unfinished, log, gapMs: 31_000 }), { action: 'complete', reason: 'last_trial_finished' }, name);
+        // One trial short: not done.
+        assert.deepEqual(decisionAt(name, { rows: unfinished, gapMs: 31_000 }), { action: 'skip', reason: 'gap_over_30s' }, name);
+    }
+    const vigour = at('vigour');
+    index = 0;
+    const trials = Array.from({ length: 36 }, (_, k) => row(vigour, { trialphase: 'vigour_trial', trial_number: k + 1, n_trials: 36 }));
+    const done = planAt('vigour', { rows: trials, gapMs: 3_600_000 });
+    assert.equal(willRunAfterResume(ELEMENTS, done.elements, vigour + 1), true);
+    assert.equal(willRunAfterResume(ELEMENTS, done.elements, at('vigour_test')), true);
+});
+
+test('the lottery\'s last spin is finished by its result, not by its reel', () => {
+    index = 0;
+    const lottery = at('pavlovian_lottery');
+    const spins = Array.from({ length: 29 }, (_, k) => row(lottery, { trialphase: 'prepilt_conditioning', prepilt_trial: k + 1, n_trials: 30 }));
+    const reel = row(lottery, { trialphase: 'prepilt_spin', prepilt_trial: 30, n_trials: 30 });
+    assert.deepEqual(decisionAt('pavlovian_lottery', { rows: [...spins, reel], gapMs: 31_000 }), { action: 'skip', reason: 'gap_over_30s' });
+});
+
+test('a game skipped by a long hide stays skipped when the page closes before it ends, however short the gap', () => {
+    for (const [name, trialphase, field, n] of NUMBERED.filter(([task]) => ['vigour', 'PIT', 'dynamometer_vigour'].includes(task))) {
+        index = 0;
+        const element = at(name);
+        const rows = [1, 2, 3].map((k) => row(element, { trialphase, [field]: k, n_trials: n }));
+        const log = { skips: [{ module_element: element, what: 'rest_of_element', reason: 'hidden_over_30s' }] };
+        assert.deepEqual(decisionAt(name, { rows, log, gapMs: 2_000 }), { action: 'skip', reason: 'already_skipped' }, name);
+        // The trial that was finishing when the page closed is still named, for the log.
+        const cutOff = { index, module_element: element, trialphase, [field]: 4, n_trials: n };
+        assert.deepEqual(decisionAt(name, { rows, trial: cutOff, log, gapMs: 2_000 }), { action: 'skip', reason: 'already_skipped', cutOff }, name);
+        // A skip logged for another element says nothing about this one.
+        const other = { skips: [{ ...log.skips[0], module_element: element - 1 }] };
+        assert.equal(decisionAt(name, { rows, log: other, gapMs: 2_000 }).action, 'continue', name);
+    }
 });
