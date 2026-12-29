@@ -24,6 +24,7 @@ import {
  *   - no trial is shown twice, every trial keeps a distinct index, and the whole sitting goes
  *     to REDCap as one record with a resumption log;
  *   - a trial the interruption cut off is never shown again, in any later segment;
+ *   - interrupted again as it starts up, before the game comes up, it still carries on;
  *   - the people game interrupted on its instruction pages starts again, practice included;
  *   - a long hide during the people game skips the rest of the block it happened in;
  *   - the launcher shows the interrupted session, and closing it ends it.
@@ -33,7 +34,7 @@ import {
  */
 
 const MODULE_1 = '/experiment.html?participant_id=simulate_resume&session_number=1&module=module_1';
-const interrupt = (context) => interruptModule(context, MODULE_1);
+const interrupt = (context, options) => interruptModule(context, MODULE_1, options);
 const resume = (context, relay, expected) => resumeModule(context, relay, expected, MODULE_1);
 
 function expectOneSittingWithoutRepeats(result, recordId) {
@@ -70,6 +71,24 @@ test.describe('resuming Module 1', () => {
         expect(second.gap_ms).toBeLessThan(30000);
         expect(second.interrupted_element).toBe(1);
         expect(second.plan[1]).toBe('continue');
+    });
+
+    test('a squirrel game interrupted again before it came back up still carries on at its next trial', async ({ context }) => {
+        // The resumed page dies after its first row, a startup screen outside any element.
+        const relay = await prepare(context, `return location.search.includes('later') || (row.trialphase === 'reversal' && count('reversal') === 20);`);
+        const { recordId } = await interrupt(context);
+        await interrupt(context, { resuming: true });
+        const result = await resume(context, relay, 'the squirrel game carries on from the next trial');
+        const { rows, final } = result;
+
+        expectOneSittingWithoutRepeats(result, recordId);
+        const between = rows.filter((row) => row.segment === 2);
+        expect(between.length).toBeGreaterThan(0);
+        expect(between.every((row) => row.module_element === undefined)).toBe(true);
+        expect(count(rows, { trialphase: 'reversal', segment: 1 })).toBe(20);
+        expect(count(rows, { trialphase: 'reversal', segment: 3 })).toBeGreaterThan(0);
+        expect(count(rows, { trialphase: 'reversal_instruction', segment: 3 })).toBe(0);
+        expect(final.resumption_log.segments.map((segment) => segment.interrupted_element)).toEqual([undefined, 1, 1]);
     });
 
     test('a squirrel game back after 30 s is skipped with its ratings', async ({ context }) => {

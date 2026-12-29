@@ -8,6 +8,7 @@ import {
 } from './data-queue.js';
 import { buildRedcapPayload } from './redcap-record.js';
 import { ensureSingleTab } from './single-tab.js';
+import { markSupersededAnswers } from './superseded-answers.js';
 
 /**
  * Sitting journal (docs/connectivity-robustness-plan.md, B1, B2, B4): every finished trial
@@ -31,7 +32,9 @@ import { ensureSingleTab } from './single-tab.js';
  * interaction events journalled after it are added. Rows taken from the snapshot are
  * exactly what jsPsych held; only the later ones come from the journal, as they were when
  * each trial ended. (Tasks update some fields on every earlier row with
- * jsPsych.data.addProperties, so journal rows alone would drift from memory.)
+ * jsPsych.data.addProperties, so journal rows alone would drift from memory.) The one
+ * exception is a questionnaire answer corrected after it was stored: the rebuild marks it as
+ * superseded (superseded-answers.js).
  *
  * A rebuild only ever adds to what REDCap holds. It is not made when the outbox cannot be
  * read (the sitting waits for the next try), nor when the journal has no copy of the
@@ -393,6 +396,7 @@ async function rebuildSitting(sitting) {
         .filter((entry) => entry.kind === 'interaction' && entry.index >= base.interactions.length)
         .sort((a, b) => a.index - b.index)
         .map((entry) => entry.row);
+    markSupersededAnswers([...base.rows, ...laterTrials]);
     return { behind: false, base, laterTrials, laterInteractions, accepted, heartbeat, lastAlive, completed };
 }
 

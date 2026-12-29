@@ -40,8 +40,8 @@ async function openHarness(context, page, { url = '/experiment.html?participant_
 
 /**
  * Runs a sitting in the harness page. `plan` lists steps: 'trial', 'mark' (adds a property
- * to every row, as tasks' addProperties counters do), 'checkpoint' (saveDataREDCap) and
- * 'end' (endExperiment). Resolves after the timeline, and the final save if any. With
+ * to every row, as tasks' addProperties counters do), 'checkpoint' (saveDataREDCap),
+ * 'answer' (an answer to the same questionnaire item each time) and 'end' (endExperiment). Resolves after the timeline, and the final save if any. With
  * `resumable`, the sitting is opened as a module run that can be resumed (plan, phase C).
  * @returns {Promise<string>} The sitting's record_id.
  */
@@ -64,7 +64,15 @@ async function runSitting(page, plan, participant = 'debug_journal', { resumable
             trial: (n) => ({ type: jsPsychCallFunction, func: () => {}, data: { label: `trial_${n}` } }),
             mark: () => ({ type: jsPsychCallFunction, func: () => jsPsych.data.addProperties({ marked: true }) }),
             checkpoint: () => ({ type: jsPsychCallFunction, func: () => { saveDataREDCap(); } }),
-            end: () => ({ type: jsPsychCallFunction, func: () => { endExperiment(); } })
+            end: () => ({ type: jsPsychCallFunction, func: () => { endExperiment(); } }),
+            // A questionnaire answer as releases up to 1.3.0 stored it, never marked superseded.
+            answer: (n) => ({
+                type: jsPsychCallFunction,
+                func: () => {},
+                on_finish: (data) => Object.assign(data, {
+                    trial_type: 'self-report-item', questionnaire: 'STAI', item_id: 'stai_calm', navigation: 'forward', response: n
+                })
+            })
         };
         await jsPsych.simulate([enterExperiment, ...plan.map((step, n) => steps[step](n))], 'data-only');
         await finalSave();
@@ -135,6 +143,19 @@ test('a page closed mid-module is uploaded on the next launch, from its last sna
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
     await expect.poll(() => relay.received.map((entry) => entry.record_id)).toContain(recordId);
     await expect.poll(async () => (await queuedRecords(page)).length).toBe(0);
+});
+
+test('a rebuild marks the questionnaire answers that later ones replaced, saved already or not', async ({ context, page }) => {
+    await openHarness(context, page);
+    const recordId = await runSitting(page, ['answer', 'checkpoint', 'answer', 'answer']);
+    await expect.poll(async () => (await readJournal(page, recordId)).trials.length).toBe(5);
+    await expect.poll(async () => Boolean((await readJournal(page, recordId)).snapshot)).toBe(true);
+    await page.goto('/index.html');
+    await expect.poll(async () => (await readJournal(page, recordId)).sitting?.status).toBe('abandoned');
+
+    const [record] = await queuedRecords(page);
+    const answers = trialsOf(record).rows.filter((row) => row.item_id === 'stai_calm');
+    expect(answers.map((row) => [row.trial_index, row.superseded === true])).toEqual([[1, true], [3, true], [4, false]]);
 });
 
 test('a finished module is left as it is, with its completion request', async ({ context, page }) => {

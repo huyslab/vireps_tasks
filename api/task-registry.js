@@ -46,6 +46,7 @@ import { planReversalResume } from '@tasks/reversal/resume.js';
 import { planAcceptabilityResume } from '@tasks/acceptability-judgment/resume.js';
 import { createAcceptabilityTimeline } from '@tasks/acceptability-judgment/index.js';
 import { createSelfReportTimeline } from '@tasks/self-report/index.js';
+import { planSelfReportResume } from '@tasks/self-report/resume.js';
 
 export const TaskRegistry = {
   PILT: {
@@ -475,7 +476,8 @@ export const TaskRegistry = {
     resume: {
       unit: 'single',
       plan: planAcceptabilityResume,
-      game: (config) => `questions about the ${config.game_description}`
+      game: (config) => `questions about the ${config.game_description}`,
+      plural: true
     },
     computeBonus: () => 0, // No bonus computation for this task
     defaultConfig: {
@@ -495,6 +497,14 @@ export const TaskRegistry = {
     name: 'Self-Report Questionnaires',
     description: 'Touch-friendly BIS, ARI, STAXI-2, and STAI questionnaires presented one item per screen, with a way back to correct an answer',
     createTimeline: createSelfReportTimeline,
+    // To the participant each questionnaire is a "set" of questions (its completion screen).
+    resume: {
+      unit: 'block',
+      plan: planSelfReportResume,
+      game: 'questions',
+      plural: true,
+      blockName: 'set'
+    },
     computeBonus: () => 0,
     defaultConfig: {
       questionnaires: ['BIS', 'ARI', 'STAXI2', 'STAI'],
@@ -519,6 +529,10 @@ export const TaskRegistry = {
      *   navigation  'forward' for an answer, 'back' for a step backwards (response null)
      *   superseded  true on an answer that a later one replaced
      *   revisited   true when the screen already held an answer when it was shown
+     *
+     * questionnaire_number and n_questionnaires give a questionnaire's place in the task.
+     * One interrupted partway (resumption_log, what: 'rest_of_block', block: its number)
+     * has no rows for its remaining items.
      *
      * The live answers are the rows where navigation === 'forward' and superseded is
      * falsy - exactly one per item_id. Corrections are kept rather than overwritten, so

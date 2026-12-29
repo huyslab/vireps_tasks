@@ -143,7 +143,8 @@ test('go/no-go counts a block as begun at its first trial, not at the screens be
     // Its first trial had started, though it never finished.
     const firstTrial = { index: index, module_element: 3, trialphase: 'go_no_go', block: 2, trial: 1 };
     const inFirstTrial = plan({ rows: block1, progress: { outcomes, element: 3, unit: { kind: 'block', block: 2 }, trial: firstTrial } });
-    assert.deepEqual(inFirstTrial.elements[3], { action: 'skip', reason: 'last_block_interrupted' });
+    // The trial cut off is named, for the log, though the game ends there.
+    assert.deepEqual(inFirstTrial.elements[3], { action: 'skip', reason: 'last_block_interrupted', cutOff: firstTrial });
 });
 
 test('go/no-go interrupted in practice or the quiz goes to its first block; on instruction pages it starts again', () => {
