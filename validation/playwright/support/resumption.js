@@ -20,7 +20,8 @@ export const REDCAP_ENDPOINT = 'https://7vv2kgkas9.execute-api.eu-north-1.amazon
  * the first row it accepts; `hold` leaves the first trial it accepts unfinished, as if the
  * page died during it; `hide` hides the page as a trial it accepts starts, unless the page is
  * hidden already; `tamper` may change every row before the app records it. __stoppedAt is
- * the trial index where stop or hold acted; __hides counts the hides.
+ * the trial index where stop or hold acted; __hides counts the hides. Set the returned
+ * relay's `connection` to 'down' to refuse uploads, or 'stalled' to leave them unanswered.
  */
 export async function prepare(context, hooks) {
     const bodies = typeof hooks === 'string' ? { stop: hooks } : hooks;
@@ -81,8 +82,13 @@ export async function prepare(context, hooks) {
             }
         });
     }, bodies);
-    const relay = { received: [] };
+    const relay = { received: [], connection: 'up' };
     await context.route(REDCAP_ENDPOINT, async (route) => {
+        if (relay.connection === 'stalled') return;
+        if (relay.connection === 'down') {
+            await route.abort('internetdisconnected');
+            return;
+        }
         relay.received.push(route.request().postDataJSON()[0]);
         await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
     });
@@ -128,14 +134,11 @@ export function contentOf(record) {
 }
 
 /**
- * Runs the first segment of the module at `moduleUrl` until a hook stops or holds it, waits
- * until the journal holds where it got to, and closes it. With `resuming`, it does so to a
- * later segment: it resumes the sitting first, on a page whose URL has later=1 for the hooks.
+ * Waits until a hook has stopped or held the page and the journal holds where it got to: a
+ * simulated module does minutes of trials in a moment, so its last writes may still be on
+ * their way. Returns the sitting's record and the trial it stopped at.
  */
-export async function interrupt(context, moduleUrl, { resuming = false } = {}) {
-    const page = await context.newPage();
-    await page.goto(`${moduleUrl}&test_stop=1${resuming ? '&later=1' : ''}`);
-    if (resuming) await page.getByRole('button', { name: 'Resume' }).click();
+export async function waitUntilStopped(page) {
     await page.waitForFunction(() => window.__stoppedAt !== undefined, null, { timeout: 120000 });
     const recordId = await page.evaluate(async () => {
         const { createREDCapRecordId } = await import('/core/utils/participant-id.js');
@@ -152,6 +155,19 @@ export async function interrupt(context, moduleUrl, { resuming = false } = {}) {
             return trials.some((row) => row.trial_index === index);
         }, { id: recordId, index: stoppedAt });
     }).toBe(true);
+    return { recordId, stoppedAt };
+}
+
+/**
+ * Runs the first segment of the module at `moduleUrl` until a hook stops or holds it, waits
+ * until the journal holds where it got to, and closes it. With `resuming`, it does so to a
+ * later segment: it resumes the sitting first, on a page whose URL has later=1 for the hooks.
+ */
+export async function interrupt(context, moduleUrl, { resuming = false } = {}) {
+    const page = await context.newPage();
+    await page.goto(`${moduleUrl}&test_stop=1${resuming ? '&later=1' : ''}`);
+    if (resuming) await page.getByRole('button', { name: 'Resume' }).click();
+    const { recordId, stoppedAt } = await waitUntilStopped(page);
     const firstSegment = await page.evaluate(() => jsPsych.data.get().values().length);
     await page.close();
     return { recordId, firstSegment, stoppedAt };

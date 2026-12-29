@@ -1,11 +1,11 @@
 # Plan: robustness to spotty connections
 
-Status: in progress. Done: A2, A3, A5 and A7 (huyslab/vireps_tasks#29, released as
+Status: in progress. Done: A2, A3, A5, A6 and A7 (huyslab/vireps_tasks#29, released as
 1.0.0); B1-B7 (huyslab/vireps_tasks#30, released as 1.1.0, relay deployed 2026-12-14;
 notes under each item). Phase C: Modules 1 and 2 and the Questionnaires module are
 resumable (notes in "Module 1, as built", "Module 2, as built" and "Questionnaires module,
-as built", at the end of phase C). The fixes worth making now are made. Next: what is left
-of phase D, and its field drill on a study tablet.
+as built", at the end of phase C), and phase D's tests exist. Next: the field drill on a
+study tablet.
 Written 2026-12-11 against branch `claude/task-progress-bar` (`ecb1c46`).
 
 ## Ground rules
@@ -190,6 +190,16 @@ take the context offline, and run each study module in simulation. The test fail
 request after the gate other than the relay or device-auth endpoints. It catches assets
 that tasks fetch lazily, such as images inside instruction HTML or `new Audio()`, which
 the manifest would otherwise miss.
+
+*Done* (`validation/playwright/data-offline-modules.spec.js`), with the site's server
+stopped before the module opens rather than after the gate, and in jsPsych's visual
+simulation, which draws every screen (the data-only one never asks for a picture). It found
+one: the squirrel game preloaded its pictures from `assets/images//reversal/`. The site
+serves that address, so nothing showed online, but it is not in the offline copy. With no
+connection the preload failed and the game went on, its trials using the right address. On a
+connection that stalled, the module stuck on the loading screen before the game, since
+preloads have no time limit of their own. Screens that a simulated participant never
+reaches, such as warnings, are not covered.
 
 **A7. "Offline ready" panel on the launcher.** It shows the app version cached, assets
 cached per module (sessions 1-5), and the unsent-data count. A **Prepare this device**
@@ -662,6 +672,13 @@ Playwright, using `context.setOffline()`, `page.route()` to fail or stall assets
    moves to the next element.
 6. After reconnecting, a mock relay receives one `record_id` containing both segments.
 7. A seeded rebuild produces the same structure hash as the original build.
+
+*Done.* 1 is in `data-offline-copy.spec.js`; 2 is A6; 3 and 6 are in
+`data-offline-modules.spec.js`, for the connection down and stalled; 4 and 5 are in the
+`data-resumption*.spec.js` files, one per module. 7 has unit tests
+(`validation/unit/resume-plan.test.js`), and every resumption test depends on it, because a
+task whose rebuild differs is skipped. Outages are simulated by stopping or freezing the
+site's server, because `context.setOffline()` does not reach a service worker's requests.
 
 Then a field drill on a study tablet: toggle Wi-Fi during each task, force-stop the app
 mid-block, relaunch from the icon.

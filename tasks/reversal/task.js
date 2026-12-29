@@ -26,11 +26,11 @@ import { reversalTrialKey } from "./resume.js"
 // First preload for task
 const reversal_preload = createPreloadTrial(
     [
-        "/reversal/squirrels_empty.png",
-        "/reversal/squirrels_bg.png",
-        "/reversal/squirrels_fg.png",
-        "/reversal/1penny.png",
-        "/reversal/1pound.png",
+        "reversal/squirrels_empty.png",
+        "reversal/squirrels_bg.png",
+        "reversal/squirrels_fg.png",
+        "reversal/1penny.png",
+        "reversal/1pound.png",
         "2_finger_keys.jpg"
     ].map(img => `./assets/images/${img}`),
     "reversal"

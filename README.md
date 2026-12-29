@@ -233,7 +233,10 @@ device** panel shows its state.
   every pull request fails until it is. After each deploy, the workflow also checks that
   the live site serves the new manifest. To build the manifest locally, run
   `npm run offline-manifest`.
-  `validation/playwright/data-offline-copy.spec.js` tests the copy with it switched on.
+  `validation/playwright/data-offline-copy.spec.js` tests the copy with it switched on, and
+  `data-offline-modules.spec.js` runs every study module from it with no connection. A
+  picture or sound added to a task must be requested by its exact path: `images//x.png`
+  loads online but is not in the copy.
 
 See `docs/connectivity-robustness-plan.md` for the wider plan this is part of.
 
