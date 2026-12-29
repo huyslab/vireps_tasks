@@ -280,8 +280,9 @@ closed. A tablet does not know what happened on another one, so resume on the sa
 
 **This module has already been run** appears if the module was finished or closed on this
 tablet for the same participant and session. Check the participant code, session and module,
-then tap **Back to setup**. If the study team has agreed to a repeat, tap **Run it again**
-twice: it is saved as a separate record that says it is a repeat.
+then tap **Back to setup**. If the study team has agreed to a repeat, tap **Run it again**,
+then tap again when the button asks: it is saved as a separate record that says it is a
+repeat.
 
 ## Enrol a data-collection device
 

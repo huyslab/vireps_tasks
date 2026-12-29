@@ -345,17 +345,21 @@ test.describe('resuming Module 1', () => {
         await expect(page.locator('#errorMessage')).toContainText('Resume it or close it');
         expect(new URL(page.url()).pathname).toBe('/index.html');
 
-        // Closing takes two taps, then sends what it recorded and ends it.
-        const close = page.locator('#interruptedClose');
-        await close.click();
-        await expect(close).toContainText('Tap again');
-        await close.click();
-        await expect(section).toBeHidden();
-        const sitting = await page.evaluate(async (id) => {
+        // Closing takes two taps, which a double tap is not, then sends what it recorded and
+        // ends it.
+        const stored = () => page.evaluate(async (id) => {
             const journal = await import('/core/utils/sitting-journal.js');
             return (await journal.listSittings()).find((entry) => entry.record_id === id);
         }, recordId);
-        expect(sitting.status).toBe('abandoned');
+        const close = page.locator('#interruptedClose');
+        // Sent to the button itself: its longer label can move it from under a real second tap.
+        await close.evaluate((button) => { button.click(); button.click(); });
+        await expect(close).toContainText('Tap again');
+        await page.waitForTimeout(300);
+        expect(await stored()).toMatchObject({ status: 'open', resumable: true });
+        await close.click();
+        await expect(section).toBeHidden();
+        expect((await stored()).status).toBe('abandoned');
         await expect.poll(() => relay.received.some((record) => (
             record.record_id === recordId && count(contentOf(record).rows, { trialphase: 'reversal' }) === 5
         ))).toBe(true);

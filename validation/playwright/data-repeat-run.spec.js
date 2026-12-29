@@ -43,14 +43,17 @@ test.describe('running a module again', () => {
         await page.locator('#repeat-back').click();
         await expect(page).toHaveURL(/\/index\.html$/);
 
-        // One tap is not enough; the second starts it, as a record of its own that says so.
+        // Neither one tap nor a double tap is enough: only a second tap after the button asks
+        // for it starts the module, as a record of its own that says so.
         // Record names go by the second, so the second run must start in a later one.
         await page.waitForTimeout(1100);
         await page.goto(url('questionnaires'));
         const again = page.locator('#repeat-continue');
-        await again.click();
-        await expect(again).toHaveText('Tap again to run it a second time');
+        await again.dblclick();
+        await expect(again).toHaveText('Tap again to repeat this module');
+        await page.waitForTimeout(300);
         await expect(page.locator('#repeat-overlay')).toBeVisible();
+        expect(await page.evaluate(() => jsPsych.data.get().count())).toBe(0);
         await again.click();
         await finish(page);
         const final = relay.received.filter((record) => record.module_completed === true).at(-1);
@@ -77,6 +80,34 @@ test.describe('running a module again', () => {
 
         await page.goto(url('questionnaires'));
         await expect(page.locator('#repeat-message')).toContainText('started Questionnaires, session 1, on this tablet and did not finish it');
+    });
+
+    test('a finished run is named even after a repeat was left unfinished', async ({ context, page }) => {
+        await prepare(context, `return row.item_id !== undefined && count(row.trialphase) === 5;`);
+        await page.goto(url('questionnaires'));
+        await finish(page);
+        await page.waitForTimeout(1100);
+        const again = page.locator('#repeat-continue');
+        await page.goto(`${url('questionnaires')}&test_stop=1`);
+        await again.click();
+        await again.click();
+        await page.waitForFunction(() => window.__stoppedAt !== undefined, null, { timeout: 60_000 });
+
+        // A double tap on Close it does not close the session; a later second tap does.
+        await page.goto(url('questionnaires'));
+        const close = page.locator('#resume-close');
+        await expect(page.locator('#resume-message')).toContainText('Tap Resume');
+        await close.dblclick();
+        await expect(close).toContainText('Tap again to close');
+        await page.waitForTimeout(300);
+        await expect(page.locator('#resume-overlay')).toBeVisible();
+        await close.click();
+        await expect(page).toHaveURL(/\/index\.html$/);
+
+        await page.goto(url('questionnaires'));
+        const message = page.locator('#repeat-message');
+        await expect(message).toContainText('simulate_repeat finished Questionnaires, session 1,');
+        await expect(message).toContainText('This tablet has 2 earlier runs of it.');
     });
 
     test('a module closed before its first task starts again without being asked about', async ({ context, page }) => {

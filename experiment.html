@@ -397,6 +397,7 @@
         } from '@utils/index.js';
         import { isDebugParticipantId, normalizeParticipantCode, participantCodeValidationError } from './core/utils/participant-code.js';
         import { readCompletionReceipt } from './core/utils/completion-receipt.js';
+        import { confirmWithSecondTap } from './core/utils/second-tap.js';
         import { ensureSingleTab } from './core/utils/single-tab.js';
         import {
             closeInterruptedSitting,
@@ -807,19 +808,11 @@
             };
             render();
             const ticker = setInterval(render, 500);
-            let closeArmed = false;
             const choice = await new Promise((resolve) => {
                 resumeButton.addEventListener('click', () => resolve('resume'), { once: true });
-                closeButton.addEventListener('click', function onClose() {
-                    // Closing ends the module for this participant: confirmed by a second tap.
-                    if (!closeArmed) {
-                        closeArmed = true;
-                        closeButton.textContent = 'Tap again to close: the rest of this module will not be run';
-                        return;
-                    }
-                    closeButton.removeEventListener('click', onClose);
-                    resolve('close');
-                });
+                // Closing ends the module for this participant: confirmed by a second tap.
+                confirmWithSecondTap(closeButton, 'Tap again to close: the rest of this module will not be run',
+                    () => resolve('close'));
             });
             const tappedAt = Date.now();
             clearInterval(ticker);
@@ -923,34 +916,30 @@
         /**
          * The staff screen for a module this tablet has already run for the participant and
          * session (plan, C6). Running it again takes a second tap, because it repeats trials.
+         * It names a finished run if there is one, even if a later repeat was left unfinished.
          * @param {Array<Object>} runs - From findEarlierRuns, newest first.
          * @returns {Promise<boolean>} Whether staff chose to run it again.
          */
         function confirmRepeat(runs) {
-            const [latest] = runs;
-            const when = new Date(latest.ended_at).toLocaleString('en-GB', {
+            const shown = runs.find((run) => run.status === 'completed') ?? runs[0];
+            const when = new Date(shown.ended_at).toLocaleString('en-GB', {
                 day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit'
             });
-            const label = `${getModule(latest.module).name.split(':')[0]}, session ${sessionNumber},`;
-            document.getElementById('repeat-message').textContent = (latest.status === 'completed'
+            const label = `${getModule(shown.module).name.split(':')[0]}, session ${sessionNumber},`;
+            document.getElementById('repeat-message').textContent = (shown.status === 'completed'
                 ? `${window.participantID} finished ${label} on this tablet on ${when}. `
                 : `${window.participantID} started ${label} on this tablet and did not finish it (${when}). `)
-                + 'Running it again would show the same trials a second time. Check the participant code, '
+                + (runs.length > 1 ? `This tablet has ${runs.length} earlier runs of it. ` : '')
+                + 'Running it again would show the same trials another time. Check the participant code, '
                 + 'session and module, and run it again only if the study team has agreed.';
             const overlay = document.getElementById('repeat-overlay');
             const again = document.getElementById('repeat-continue');
             overlay.style.display = 'flex';
             return new Promise((resolve) => {
                 document.getElementById('repeat-back').addEventListener('click', () => resolve(false), { once: true });
-                let armed = false;
-                again.addEventListener('click', () => {
-                    if (armed) {
-                        overlay.style.display = 'none';
-                        resolve(true);
-                        return;
-                    }
-                    armed = true;
-                    again.textContent = 'Tap again to run it a second time';
+                confirmWithSecondTap(again, 'Tap again to repeat this module', () => {
+                    overlay.style.display = 'none';
+                    resolve(true);
                 });
             });
         }

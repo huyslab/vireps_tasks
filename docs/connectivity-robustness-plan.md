@@ -471,7 +471,9 @@ task has a resume contract (`isModuleResumable`). Where the build departs from C
     what came after that snapshot and closes it as completed.
   - **Running a module again** (decision 12). The experiment page refuses a module this
     tablet has already run for the participant and session, finished or closed, and says
-    when. *Run it again* takes a second tap; the new record's first segment in the
+    when. *Run it again* takes a second tap (as *Close it* does), at least a second after the
+    first, so a double tap never confirms (`second-tap.js`). A finished run is named even if
+    a later repeat was left unfinished. The new record's first segment in the
     resumption log then has `repeat_of`, the earlier runs' `record_id`, module, status and
     end. Checked on the experiment page, so reloading the end screen is caught too.
     - A module that shares a game counts as the same one (`modulesSharingTrials`): Module 2
