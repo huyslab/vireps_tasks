@@ -169,7 +169,8 @@
         #pending-data-overlay,
         #demo-mode-overlay,
         #offline-gate-overlay,
-        #resume-overlay {
+        #resume-overlay,
+        #repeat-overlay {
             display: none;
             flex-direction: column;
             gap: 20px;
@@ -189,7 +190,8 @@
         #pending-data-overlay p,
         #demo-mode-overlay p,
         #offline-gate-overlay p,
-        #resume-overlay p {
+        #resume-overlay p,
+        #repeat-overlay p {
             font-size: clamp(16px, 4vw, 20px);
             color: var(--rlm-ink);
             line-height: 1.4;
@@ -257,7 +259,7 @@
             background: var(--rlm-accent);
             transition: width 0.2s linear;
         }
-        #resume-overlay .resume-actions {
+        .resume-actions {
             display: flex;
             gap: 16px;
             flex-wrap: wrap;
@@ -266,7 +268,8 @@
         #resume-overlay #resume-countdown[data-tone="problem"] {
             color: #b3261e;
         }
-        #resume-close {
+        #resume-close,
+        #repeat-continue {
             background: var(--rlm-surface);
             color: var(--rlm-ink);
             border: 1px solid rgba(24, 43, 75, 0.28);
@@ -279,7 +282,8 @@
         #pending-data-continue,
         #demo-mode-continue,
         #offline-gate-retry,
-        #resume-continue {
+        #resume-continue,
+        #repeat-back {
             background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
             color: white;
             border: none;
@@ -333,6 +337,15 @@
         </div>
     </div>
 
+    <div id="repeat-overlay" role="dialog" aria-labelledby="repeat-title">
+        <p id="repeat-title"><strong>This module has already been run</strong></p>
+        <p id="repeat-message"></p>
+        <div class="resume-actions">
+            <button id="repeat-back" type="button">Back to setup</button>
+            <button id="repeat-continue" type="button">Run it again</button>
+        </div>
+    </div>
+
     <div id="demo-mode-overlay">
         <p><strong>This device is not approved for data collection</strong></p>
         <p>The session can be run for demonstration, but <strong>no data will be saved</strong>: nothing is stored on this device and nothing is sent to REDCap. Enrol this device before collecting data from a participant.</p>
@@ -371,6 +384,7 @@
             getTaskInfo,
             isModuleResumable
         } from '@api/index.js';
+        import { modulesSharingTrials } from './api/module-registry.js';
         import {
             enterExperiment,
             getDeviceAuthorizationStatus,
@@ -386,6 +400,7 @@
         import { ensureSingleTab } from './core/utils/single-tab.js';
         import {
             closeInterruptedSitting,
+            findEarlierRuns,
             listResumableSittings,
             prepareResume,
             recordInteraction,
@@ -533,8 +548,9 @@
         });
 
         // Function to run the experiment. `resume`, for a sitting carried on after an
-        // interruption: what offerResume prepared.
-        async function runExperiment(resume = null) {
+        // interruption: what offerResume prepared. `repeatOf`, for a module staff chose to
+        // run again: the earlier runs, for the resumption log.
+        async function runExperiment(resume = null, repeatOf = null) {
             try {
                 let timeline;
                 let firstTrialIndex = null;
@@ -565,7 +581,8 @@
                     window.__moduleRunInfo = {
                         resumable: run.resumable,
                         fingerprints: run.fingerprints,
-                        launchQuery: window.location.search.replace(/^\?/, '')
+                        launchQuery: window.location.search.replace(/^\?/, ''),
+                        repeatOf
                     };
                     if (resume) {
                         firstTrialIndex = startResumedRun(run, resume);
@@ -903,6 +920,41 @@
             }
         }
 
+        /**
+         * The staff screen for a module this tablet has already run for the participant and
+         * session (plan, C6). Running it again takes a second tap, because it repeats trials.
+         * @param {Array<Object>} runs - From findEarlierRuns, newest first.
+         * @returns {Promise<boolean>} Whether staff chose to run it again.
+         */
+        function confirmRepeat(runs) {
+            const [latest] = runs;
+            const when = new Date(latest.ended_at).toLocaleString('en-GB', {
+                day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit'
+            });
+            const label = `${getModule(latest.module).name.split(':')[0]}, session ${sessionNumber},`;
+            document.getElementById('repeat-message').textContent = (latest.status === 'completed'
+                ? `${window.participantID} finished ${label} on this tablet on ${when}. `
+                : `${window.participantID} started ${label} on this tablet and did not finish it (${when}). `)
+                + 'Running it again would show the same trials a second time. Check the participant code, '
+                + 'session and module, and run it again only if the study team has agreed.';
+            const overlay = document.getElementById('repeat-overlay');
+            const again = document.getElementById('repeat-continue');
+            overlay.style.display = 'flex';
+            return new Promise((resolve) => {
+                document.getElementById('repeat-back').addEventListener('click', () => resolve(false), { once: true });
+                let armed = false;
+                again.addEventListener('click', () => {
+                    if (armed) {
+                        overlay.style.display = 'none';
+                        resolve(true);
+                        return;
+                    }
+                    armed = true;
+                    again.textContent = 'Tap again to run it a second time';
+                });
+            });
+        }
+
         /** Shows an acknowledgement overlay and resolves when the participant continues. */
         function acknowledge(overlayId, continueId) {
             return new Promise((resolve) => {
@@ -999,6 +1051,31 @@
                 }
             }
 
+            // A module this tablet has already run for this participant and session is not
+            // started again unless staff insist. This also stops a reload of the end screen
+            // from starting it over. Debug codes stand for no participant.
+            let repeatOf = null;
+            if (moduleName && !resume && deviceStatus.approved && !isDemoParticipant && !isCollectionSuppressed()
+                    && !isDebugParticipantId(window.participantID)) {
+                let runs = [];
+                try {
+                    runs = await findEarlierRuns({
+                        participant_id: window.participantID,
+                        session: window.session,
+                        modules: modulesSharingTrials(moduleName)
+                    });
+                } catch (error) {
+                    console.warn('Could not check for an earlier run of this module:', error);
+                }
+                if (runs.length > 0) {
+                    if (!(await confirmRepeat(runs))) {
+                        window.location.href = 'index.html';
+                        return;
+                    }
+                    repeatOf = runs.map(({ ended_at, ...run }) => ({ ...run, ended_at: new Date(ended_at).toISOString() }));
+                }
+            }
+
             let pendingCount = 0;
             try {
                 pendingCount = resume ? 0 : await getPendingCount();
@@ -1013,7 +1090,7 @@
                 await acknowledge('pending-data-overlay', 'pending-data-continue');
             }
 
-            runExperiment(resume);
+            runExperiment(resume, repeatOf);
         }
 
         // Start the experiment when the page loads

@@ -46,7 +46,9 @@ import { markSupersededAnswers } from './superseded-answers.js';
  * data (isCollectionSuppressed): development hosts and devices confirmed unapproved.
  *
  * Retention: a closed sitting is kept while its record is still queued, and otherwise for
- * RETENTION_MS after it ended, and at most MAX_CLOSED_SITTINGS of them.
+ * RETENTION_MS after it ended, and at most MAX_CLOSED_SITTINGS of them. A module run then
+ * leaves a note of who ran what and when, without any data, for RUN_NOTE_RETENTION_MS, so
+ * that starting it again can be refused (findEarlierRuns).
  *
  * Resumption (plan, phase C): a sitting opened as resumable stays open after its page
  * closes, for up to RESUME_WINDOW_MS from its last sign of life, so staff can resume it.
@@ -68,7 +70,9 @@ const SNAPSHOTS = 'snapshots';
 const HEARTBEATS = 'heartbeats';
 
 const HEARTBEAT_MS = 2000;
-const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const RETENTION_MS = 7 * DAY_MS;
+const RUN_NOTE_RETENTION_MS = 365 * DAY_MS;
 // How long an interrupted sitting can be resumed, from its last sign of life.
 const RESUME_WINDOW_MS = 12 * 60 * 60 * 1000;
 const MAX_CLOSED_SITTINGS = 20;
@@ -483,16 +487,36 @@ async function recoverSitting(sitting, { keepOpen: mayResume = false } = {}) {
 }
 
 /**
+ * What stays of a purged module run: who ran what and when, and none of its data. Null for a
+ * sitting that was no module run, or never reached a task. A run journalled before releases
+ * noted whether it had (task_started) counts as having done so.
+ */
+function runNote(sitting, heartbeat, purged_at) {
+    const isModuleRun = sitting.resumable !== undefined;
+    if (!isModuleRun || heartbeat?.progress?.task_started === false) return null;
+    const { record_id, participant_id, session, module, status, opened_at, ended_at } = sitting;
+    return { record_id, participant_id, session, module, status, opened_at, ended_at, purged_at };
+}
+
+/**
  * Deletes closed sittings that are no longer needed: sent (no longer queued), and either
  * older than RETENTION_MS or beyond the newest MAX_CLOSED_SITTINGS. A sitting still in the
- * outbox, or whose state cannot be read, is kept.
+ * outbox, or whose state cannot be read, is kept. A module run that reached a task leaves a
+ * note (runNote), itself deleted after RUN_NOTE_RETENTION_MS.
  */
 async function purgeClosedSittings() {
     const sittings = await readAll(SITTINGS);
-    const closed = sittings
-        .filter((sitting) => sitting.status !== 'open')
-        .sort((a, b) => (b.ended_at ?? b.opened_at) - (a.ended_at ?? a.opened_at));
     const now = Date.now();
+    const oldNotes = sittings.filter((sitting) => sitting.purged_at
+        && now - (sitting.ended_at ?? sitting.opened_at) > RUN_NOTE_RETENTION_MS);
+    if (oldNotes.length > 0) {
+        const tx = (await openDB()).transaction(SITTINGS, 'readwrite');
+        for (const note of oldNotes) tx.objectStore(SITTINGS).delete(note.record_id);
+        await completion(tx);
+    }
+    const closed = sittings
+        .filter((sitting) => sitting.status !== 'open' && !sitting.purged_at)
+        .sort((a, b) => (b.ended_at ?? b.opened_at) - (a.ended_at ?? a.opened_at));
     for (const [rank, sitting] of closed.entries()) {
         const expired = now - (sitting.ended_at ?? sitting.opened_at) > RETENTION_MS;
         if (!expired && rank < MAX_CLOSED_SITTINGS) continue;
@@ -500,9 +524,11 @@ async function purgeClosedSittings() {
         // is closed and sent.
         const sent = await forgetSentRecord(sitting.record_id).catch(() => false);
         if (!sent) continue;
+        const note = runNote(sitting, await readOne(HEARTBEATS, sitting.record_id), now);
         const db = await openDB();
         const tx = db.transaction([SITTINGS, ENTRIES, SNAPSHOTS, HEARTBEATS], 'readwrite');
-        tx.objectStore(SITTINGS).delete(sitting.record_id);
+        if (note) tx.objectStore(SITTINGS).put(note);
+        else tx.objectStore(SITTINGS).delete(sitting.record_id);
         tx.objectStore(ENTRIES).delete(entriesOf(sitting.record_id));
         tx.objectStore(SNAPSHOTS).delete(sitting.record_id);
         tx.objectStore(HEARTBEATS).delete(sitting.record_id);
@@ -595,6 +621,35 @@ async function listResumableSittings(match = null) {
 }
 
 /**
+ * The runs of these modules this tablet knows of for a participant and session, newest
+ * first, leaving out any that never reached a task: starting again after one of them would
+ * repeat trials (plan, C6). Other tablets' runs are not known here.
+ * @param {{participant_id: string, session: string, modules: Array<string>}} match
+ * @returns {Promise<Array<{record_id: string, module: string, status: string, ended_at: number}>>}
+ *   status: 'completed', or 'abandoned' for one that did not finish.
+ */
+async function findEarlierRuns({ participant_id, session, modules }) {
+    const runs = [];
+    for (const sitting of await readAll(SITTINGS)) {
+        if (sitting.record_id === current?.record_id) continue;
+        if (sitting.participant_id !== participant_id || sitting.session !== session) continue;
+        if (!modules.includes(sitting.module)) continue;
+        const heartbeat = await readOne(HEARTBEATS, sitting.record_id);
+        if (heartbeat?.progress?.task_started === false) continue;
+        // The outbox's word that the module finished holds even if the journal's save failed.
+        const completed = sitting.status === 'completed'
+            || Boolean((await readAcceptedRecord(sitting.record_id))?.completed);
+        runs.push({
+            record_id: sitting.record_id,
+            module: sitting.module,
+            status: completed ? 'completed' : 'abandoned',
+            ended_at: sitting.ended_at ?? heartbeat?.last_alive ?? sitting.opened_at
+        });
+    }
+    return runs.sort((a, b) => b.ended_at - a.ended_at);
+}
+
+/**
  * Everything a page needs to carry on an interrupted sitting: its rows and interaction
  * events so far (what REDCap holds plus what the journal recorded after it), and the
  * progress and data properties the heartbeat last carried. Queues what is new first.
@@ -675,6 +730,7 @@ export {
     resumeSitting,
     recordProgress,
     listResumableSittings,
+    findEarlierRuns,
     prepareResume,
     closeInterruptedSitting,
     recordTrial,

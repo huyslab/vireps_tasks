@@ -157,3 +157,26 @@ export const ModuleRegistry = {
         ]
     }
 };
+
+// Ratings, and tasks that measure rather than teach, may be done more than once.
+const REPEATABLE_TASKS = new Set([
+    "acceptability_judgment",
+    "max_press_test",
+    "dynamometer_calibration",
+    "dynamometer_max_strength"
+]);
+
+/**
+ * The modules whose trials `moduleName` would show again: itself, and any that shares one of
+ * its games, as Module 2 does with and without the hand grip.
+ * @param {string} moduleName
+ * @returns {Array<string>}
+ */
+export function modulesSharingTrials(moduleName) {
+    const gamesOf = (name) => ModuleRegistry[name].elements
+        .filter((element) => element.type === "task" && !REPEATABLE_TASKS.has(element.name))
+        .map((element) => element.name);
+    const games = new Set(gamesOf(moduleName));
+    return Object.keys(ModuleRegistry)
+        .filter((name) => name === moduleName || gamesOf(name).some((game) => games.has(game)));
+}

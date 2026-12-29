@@ -382,7 +382,7 @@ profile above lists what each task needs.
 - Launching another participant while a sitting is open warns first: *Resume*, or
   *Close it* (marks it abandoned, sends what it has, remaining elements skipped).
 - Starting the same participant, session and module again on this device is refused,
-  because it would repeat trials. Another device cannot know about it while offline; the
+  because it would repeat trials, unless staff insist (decision 12). Another device cannot know about it while offline; the
   SOP covers that, and REDCap can flag a second `record_id` for the same participant,
   session and module after upload.
 - The resumed segment keeps the original `record_id` and `module_start_time`, re-arms
@@ -469,8 +469,18 @@ task has a resume contract (`isModuleResumable`). Where the build departs from C
   - A sitting whose final snapshot the outbox accepted is finished, even if the journal's
     record of that failed to save. It is never offered for resuming, and recovery sends
     what came after that snapshot and closes it as completed.
-  - Not built: refusing a second start of a participant, session and module whose
-    sitting was closed.
+  - **Running a module again** (decision 12). The experiment page refuses a module this
+    tablet has already run for the participant and session, finished or closed, and says
+    when. *Run it again* takes a second tap; the new record's first segment in the
+    resumption log then has `repeat_of`, the earlier runs' `record_id`, module, status and
+    end. Checked on the experiment page, so reloading the end screen is caught too.
+    - A module that shares a game counts as the same one (`modulesSharingTrials`): Module 2
+      with and without the grip. Ratings and calibrations may repeat.
+    - A run that never reached a task (`task_started` in the journal's progress) repeats
+      nothing and is not counted. One journalled before that was recorded counts.
+    - When a run's data is purged (B4), a note of its code, session, module, times and
+      status stays for a year.
+    - Tests: `data-repeat-run.spec.js`, and the note in `data-sitting-journal.spec.js`.
   - Until it is resumed or closed, an interrupted sitting stays open. Recovery still
     queues what it recorded, so its data goes to REDCap either way.
   - **Version.** A sitting resumes on the version it started with.
@@ -735,6 +745,12 @@ Decided by default on 2026-12-21, while building Module 2; each is one line to c
     skip them, as with ratings (decision 5). They ask which piggy bank the participant
     would rather play next time, which presumes they played them all
     (`requires: ["vigour"]` in `api/module-registry.js`).
+
+Decided on 2026-12-29:
+
+12. **Running a module again.** *Decided:* refused, with an override. The tablet says when
+    the module was run; staff can still start it with a second tap, and the data records
+    that it is a repeat.
 
 ## Fixes worth making now, regardless of the plan
 

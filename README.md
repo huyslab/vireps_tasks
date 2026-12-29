@@ -254,11 +254,34 @@ See `docs/connectivity-robustness-plan.md` for the wider plan this is part of.
 - **If the app closes mid-module** (a crash, a force-stop, a flat battery), what was
   done so far is uploaded the next time the app opens, under the same REDCap record. It
   only ever adds to what REDCap already holds. If the launcher cannot check such a
-  session, *Unsent data* says *Unknown*: tell the study team. Picking the module up where
-  it stopped is not built yet (plan, phase C).
+  session, *Unsent data* says *Unknown*: tell the study team.
 - **Developers.** `core/utils/sitting-journal.js` keeps each sitting's trials on the
   device; `core/utils/data-queue.js` is the outbox and the only sender.
   `validation/playwright/data-sitting-journal.spec.js` tests both against a mocked relay.
+
+## If a session is interrupted
+
+A module that stopped before its end (a crash, a flat battery, the app closed) can be
+carried on, on the same tablet, for 12 hours.
+
+1. **Open the app again.** The launcher shows the interrupted session. Tap **Resume**; the
+   next screen says what was interrupted and what will happen.
+2. **Be quick if you can.** The squirrel game, the lottery, the piggy-bank games and the
+   questions after each game carry on only if you tap **Resume** within 30 seconds of the
+   interruption. After that the rest of that part is skipped. The screen counts down.
+3. **Tap Resume.** No trial is shown twice. The people game and the card game carry on at
+   their next block, and the questionnaires at the next questionnaire. Only the tapping
+   warm-up and the grip strength tests start again, unless they had already got their
+   measurement.
+
+**Close it** ends the module for that participant: what was done is kept and uploaded, and
+the rest is not run. Another session cannot start until the interrupted one is resumed or
+closed. A tablet does not know what happened on another one, so resume on the same tablet.
+
+**This module has already been run** appears if the module was finished or closed on this
+tablet for the same participant and session. Check the participant code, session and module,
+then tap **Back to setup**. If the study team has agreed to a repeat, tap **Run it again**
+twice: it is saved as a separate record that says it is a repeat.
 
 ## Enrol a data-collection device
 

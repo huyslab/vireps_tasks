@@ -279,7 +279,9 @@ const enterExperiment = {
             logSegment({
                 started_at: new Date().toISOString(),
                 app_version: APP_VERSION,
-                offline_copy_version: window.offlineCopyVersion || null
+                offline_copy_version: window.offlineCopyVersion || null,
+                // The runs staff chose to repeat (experiment.html, confirmRepeat).
+                ...(moduleRun.repeatOf ? { repeat_of: moduleRun.repeatOf } : {})
             });
         }
 

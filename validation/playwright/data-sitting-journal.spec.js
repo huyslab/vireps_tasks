@@ -231,6 +231,54 @@ test('closed sittings are purged once sent and expired, or beyond the newest 20'
     expect(kept.orphanRows).toBe(0);
 });
 
+test('a purged module run leaves a note that it was run, without its data, for a year', async ({ context, page }) => {
+    await openHarness(context, page);
+    const day = 24 * 60 * 60 * 1000;
+    const { left, rows, runs } = await page.evaluate(async (day) => {
+        const now = Date.now();
+        const journal = await import('/core/utils/sitting-journal.js');
+        await journal.listSittings();
+        const db = await new Promise((resolve, reject) => {
+            const request = indexedDB.open('vireps_sitting_journal', 1);
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+        const run = (record_id, days, more = {}) => ({
+            record_id, participant_id: 'K2A64K', session: 'wk0', module: 'module_1', status: 'completed', resumable: true,
+            opened_at: now - days * day, ended_at: now - days * day, device_info: { userAgent: 'x' },
+            clinician_email: 'someone@example.org', launch_query: 'participant_id=K2A64K', ...more
+        });
+        const progress = (task_started) => ({ element: null, outcomes: {}, task_started });
+        await new Promise((resolve, reject) => {
+            const tx = db.transaction(['sittings', 'entries', 'heartbeats'], 'readwrite');
+            const add = (sitting, progress) => {
+                tx.objectStore('sittings').put(sitting);
+                tx.objectStore('entries').put({ record_id: sitting.record_id, kind: 'trial', index: 0, row: { response: 'secret' } });
+                tx.objectStore('heartbeats').put({ record_id: sitting.record_id, last_alive: sitting.ended_at, progress });
+            };
+            add(run('ran', 8), progress(true));
+            add(run('ran_before_1_5', 9), null);
+            add(run('welcome_only', 8, { status: 'abandoned' }), progress(false));
+            add(run('single_task', 8, { resumable: undefined }), null);
+            tx.objectStore('sittings').put(run('old_note', 366, { purged_at: now - 359 * day }));
+            tx.oncomplete = resolve;
+            tx.onerror = () => reject(tx.error);
+        });
+        await journal.recoverInterruptedSittings();
+        return {
+            left: await journal.listSittings(),
+            rows: (await journal.readJournal('ran')).trials.length,
+            runs: await journal.findEarlierRuns({ participant_id: 'K2A64K', session: 'wk0', modules: ['module_1'] })
+        };
+    }, day);
+
+    const kept = ['ended_at', 'module', 'opened_at', 'participant_id', 'purged_at', 'record_id', 'session', 'status'];
+    expect(left.map((sitting) => sitting.record_id).sort()).toEqual(['ran', 'ran_before_1_5']);
+    for (const note of left) expect(Object.keys(note).sort()).toEqual(kept);
+    expect(rows).toBe(0);
+    expect(runs.map((run) => [run.record_id, run.status])).toEqual([['ran', 'completed'], ['ran_before_1_5', 'completed']]);
+});
+
 test('hiding the page takes one snapshot per hide, none after the module ended', async ({ context, page }) => {
     await openHarness(context, page);
     const recordId = await runSitting(page, ['trial', 'trial']);

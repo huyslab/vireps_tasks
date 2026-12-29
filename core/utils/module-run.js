@@ -41,8 +41,15 @@ function moduleRunProgress() {
         element: state.element ?? state.pending,
         unit: state.unit,
         trial: state.trial,
+        task_started: taskStarted(),
         log: JSON.parse(JSON.stringify(state.log))
     };
+}
+
+/** Whether the run has reached a task, in any segment: before that, there is nothing to repeat. */
+function taskStarted() {
+    const reached = Object.keys(state.outcomes).filter((index) => state.outcomes[index] !== OUTCOME.SKIPPED);
+    return [...reached, state.element, state.pending].some((index) => state.elements[index]?.type === 'task');
 }
 
 function persist() {
