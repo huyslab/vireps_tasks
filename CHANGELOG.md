@@ -1,3 +1,10 @@
+## [1.4.1](https://github.com/huyslab/vireps_tasks/compare/v1.4.0...v1.4.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* load the squirrel game's pictures from the offline copy ([8b2d30d](https://github.com/huyslab/vireps_tasks/commit/8b2d30d24656b69035a46b58e86bd84d99513e7d))
+
 # [1.4.0](https://github.com/huyslab/vireps_tasks/compare/v1.3.0...v1.4.0) (2026-12-29)
 
 
