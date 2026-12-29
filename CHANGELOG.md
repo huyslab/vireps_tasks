@@ -1,3 +1,16 @@
+# [1.5.0](https://github.com/huyslab/vireps_tasks/compare/v1.4.1...v1.5.0) (2026-12-29)
+
+
+### Bug Fixes
+
+* ask for a second tap, not a double tap, before closing or repeating a module ([3dd8bee](https://github.com/huyslab/vireps_tasks/commit/3dd8bee0843124fb43caa8fc3c3d47cea401490e))
+* keep a skipped task skipped, and count a finished one as done, when a module resumes ([552493a](https://github.com/huyslab/vireps_tasks/commit/552493aa77ae8ef4f86699586102c5449f6a0244))
+
+
+### Features
+
+* refuse to run a module twice for a participant and session ([6f15d24](https://github.com/huyslab/vireps_tasks/commit/6f15d244b700f14f5df6b53febc158e73b3edf19))
+
 ## [1.4.1](https://github.com/huyslab/vireps_tasks/compare/v1.4.0...v1.4.1) (2026-12-29)
 
 
