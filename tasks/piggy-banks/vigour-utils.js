@@ -1,6 +1,6 @@
 import { simulatingWithoutDisplay } from '@utils/index.js';
 // Import functions 
-import { postToParent, saveDataREDCap, updateBonusState, updateState, showTemporaryWarning, kickOut, fullscreen_prompt , setupTapListener, cleanupTapListener, simulateTap } from '@utils/index.js';
+import { saveDataREDCap, updateState, showTemporaryWarning, kickOut, fullscreen_prompt , setupTapListener, cleanupTapListener, simulateTap } from '@utils/index.js';
 import { lastTaskRow, shakePiggy, updatePiggyTails} from "./utils.js";
 
 // Trial sequence for vigour task - each trial specifies piggy properties and duration
@@ -359,7 +359,6 @@ function piggyBankTrial(settings) {
       // Save data at regular intervals and end of task
       if (data.trial_number % (VIGOUR_TRIALS.length / 3) == 0 || data.trial_number == VIGOUR_TRIALS.length) {
         saveDataREDCap();
-        updateBonusState(settings);
       }
       
       // Clean up fullscreen event listeners
@@ -425,7 +424,6 @@ function createVigourCoreTimeline(settings) {
         timeline: [{ timeline: experimentTimeline, name: VIGOUR_MAIN }],
         on_timeline_start: () => {
             if (!resumeFrom) {
-                updateState("no_resume_10_minutes");
                 updateState(`vigour_task_start`);
             }
             createPersistentCoinContainer();

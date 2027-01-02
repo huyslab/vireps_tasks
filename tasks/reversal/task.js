@@ -15,7 +15,6 @@ import {
     fullscreen_prompt,
     canBeWarned,
     updateState,
-    updateBonusState,
     saveDataREDCap,
     isTouchDevice,
     showTaskProgress,
@@ -97,16 +96,6 @@ function generateReversalBlocks(settings) {
                                     showTaskProgress(n_done, settings.n_trials);
                                 },
                                 on_finish: (data) => {
-                                    // Extract trial and block numbers for state tracking
-                                    const trial_number = jsPsych.data.get().last(1).select('trial').values[0];
-                                    const block_number = jsPsych.data.get().last(1).select('block').values[0];
-
-                                    // Update progress state for potential resumption
-                                    updateState(`reversal_block_${block_number}_trial_${trial_number}`, false)
-
-                                    // Update bonus calculation
-                                    updateBonusState(settings);
-
                                     // Count total trials completed
                                     const n_trials = jsPsych.data.get().filter({trial_type: "reversal"}).count()
 
@@ -229,9 +218,6 @@ function reversalInstructions(settings) {
         data: {trialphase: "reversal_instruction"},
         on_start: () => { updateState(`reversal_instructions_start`) },
         on_finish: () => {
-            if (settings.session !== "screening") {
-                updateState(`no_resume_10_minutes`)
-            }
             updateState(`reversal_task_start`)
         }
     };

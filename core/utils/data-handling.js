@@ -12,76 +12,21 @@ let latestFinalSave = null;
 let snapshotsWhenHiddenStarted = false;
 
 /**
- * Data handling and communication utilities
- * Manages data saving, state updates, and communication with parent windows/servers
+ * Data handling utilities
+ * Saves the session's data: checkpoints, snapshots and the module's final save
  */
 
 /**
- * Sends messages to parent window with security validation
- * Used for communication between iframe and parent window in web experiments
- * @param {Object} message - Message object to send to parent
- * @param {Function} fallback - Callback function to execute if messaging fails
+ * Saves a snapshot at a checkpoint: a task or block starting, or a task ending.
+ * @param {string} state - The checkpoint's name, for the console
  */
-function postToParent(message, fallback = () => {}) {
-    try {
-        if (window.parent && window.parent.postMessage) {
-            const allowedOrigins = [
-                'http://localhost:3000',
-                'https://relmed.ac.uk',
-                'https://www.relmed.ac.uk',
-                'https://mymeds.study'
-            ];
-
-            // Normalize a URL by removing trailing slashes
-            const normalizeUrl = (url) => url.replace(/\/+$/, '');
-
-            // Get the parent URL and normalize it
-            const parentUrl = normalizeUrl(document.referrer || window.parent.location.origin);
-
-            // Check if the normalized parent URL matches any of the allowed origins
-            const isAllowed = allowedOrigins.some(origin => normalizeUrl(origin) === parentUrl);
-
-            if (isAllowed) {
-                window.parent.postMessage(message, parentUrl);
-            } else {
-                // console.warn("Parent URL does not match any allowed origins:", parentUrl);
-                fallback();
-            }
-        } else {
-            console.warn("Parent window or postMessage is unavailable.");
-            fallback();
-        }
-    } catch (error) {
-        console.warn("Failed to send message to parent window:", error);
-
-        // Implement a fallback or handle the error
-        fallback();
-    }
-}
-
-/**
- * Updates experiment state and optionally saves data
- * Coordinates state management between client and server
- * @param {string} state - Current experiment state identifier
- * @param {boolean} save_data - Whether to save data to REDCap (default: true)
- */
-function updateState(state, save_data = true) {
-
-    // Save data to REDCap. Deliberately not awaited - the caller is a jsPsych callback and
-    // delivery is the outbox's job either way. The catch is only here so a failed save is
-    // not an unhandled rejection: staff are told about it by the storage-failure notice
-    // data-queue.js raises, which is visible whether or not anyone awaits this.
-    if (!state.includes("no_resume") && save_data){
-        saveDataREDCap().catch(() => {});
-    }
-
-    // Update bonus state
-    // updateBonusState();
-
+function updateState(state) {
     console.log(state);
-    postToParent({
-        state: state
-    });
+    // Deliberately not awaited - the caller is a jsPsych callback and delivery is the
+    // outbox's job either way. The catch is only here so a failed save is not an unhandled
+    // rejection: staff are told about it by the storage-failure notice data-queue.js raises,
+    // which is visible whether or not anyone awaits this.
+    saveDataREDCap().catch(() => {});
 }
 
 /**
@@ -233,7 +178,6 @@ function endExperiment() {
 
 // Export functions for use in other modules
 export {
-    postToParent,
     updateState,
     saveDataREDCap,
     startSnapshotsWhenHidden,

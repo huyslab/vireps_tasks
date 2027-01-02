@@ -74,9 +74,6 @@ export function createCardChoosingTimeline(settings) {
       } else if (settings.task_name === "wm") {
         first["on_timeline_start"] = () => {
           startBlock?.();
-          if (!(["wk24", "wk28"].includes(settings.session))) {
-            updateState("no_resume_10_minutes");
-          }
           updateState("wm_task_start");
         };
       }

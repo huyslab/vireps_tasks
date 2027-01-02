@@ -1016,9 +1016,6 @@ export function createControlInstructionsTimeline(settings) {
             return restart;
         },
         on_timeline_start: () => {
-            if (settings.session !== "screening") {
-                updateState(`no_resume_10_minutes`);
-            }
             updateState("control_instructions_start");
         }
     };

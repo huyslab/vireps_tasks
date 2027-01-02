@@ -4,7 +4,7 @@
  */
 
 // Import communication utility for sending messages to parent window
-import { postToParent, saveDataREDCap, startSnapshotsWhenHidden } from './data-handling.js';
+import { saveDataREDCap, startSnapshotsWhenHidden } from './data-handling.js';
 import { createREDCapRecordId } from './participant-id.js';
 import { openSitting, recordProgress, resumeSitting } from './sitting-journal.js';
 import { logSegment, moduleRunProgress, watchLongHides } from './module-run.js';
@@ -154,10 +154,6 @@ function createPreloadTrial(images, task_name, audio = []) {
         post_trial_gap: 800,
         data: {
             trialphase: `${task_name}_preload`,
-        },
-        on_finish: () => {
-            console.log("load_successful");
-            postToParent({ message: "load_successful" });
         },
         continue_after_error: true
     };

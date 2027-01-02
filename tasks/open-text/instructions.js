@@ -80,10 +80,6 @@ export function openTextInstructions(settings) {
         show_page_number: true,
         // Update application state when instructions complete
         on_finish: () => {
-            // Disable resume functionality for specific sessions
-            if (["wk24", "wk28"].includes(settings.session)){
-                updateState("no_resume");
-            }
             // Mark that open text task has started
             updateState("open_text_task_start");
         }

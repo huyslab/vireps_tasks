@@ -184,7 +184,6 @@ function questionnaireTimeline(questionnaire, settings, position, total) {
             updateState(`${questionnaire.key}_start`);
         },
         on_timeline_finish: () => {
-            updateState(`${questionnaire.key}_finish`, false);
             saveDataREDCap().catch(() => {});
         }
     };

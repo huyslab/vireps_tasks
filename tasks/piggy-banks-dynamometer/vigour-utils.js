@@ -1,5 +1,5 @@
 import { simulatingWithoutDisplay } from '@utils/index.js';
-import { saveDataREDCap, updateBonusState, updateState, showTemporaryWarning, kickOut, fullscreen_prompt } from '@utils/index.js';
+import { saveDataREDCap, updateState, showTemporaryWarning, kickOut, fullscreen_prompt } from '@utils/index.js';
 import { listenForSqueezes, releaseGrip } from '@utils/dynamometer.js';
 import { renderDebugForceGraph, createDebugForceGraphUpdater } from './debug-graph.js';
 import { lastTaskRow, shakePiggy, updatePiggyTails } from '@tasks/piggy-banks/utils.js';
@@ -235,7 +235,6 @@ function piggyBankTrial(settings) {
 
             if (data.trial_number % (VIGOUR_TRIALS.length / 3) === 0 || data.trial_number === VIGOUR_TRIALS.length) {
                 saveDataREDCap();
-                updateBonusState(settings);
             }
 
             if (dynFsChangeHandler) {
@@ -284,7 +283,6 @@ function createDynVigourCoreTimeline(settings) {
         timeline: [{ timeline, name: GRIP_VIGOUR_MAIN }],
         on_timeline_start: () => {
             if (!resumeFrom) {
-                updateState('no_resume_10_minutes');
                 updateState('dynamometer_vigour_task_start');
             }
             createPersistentCoinContainer();

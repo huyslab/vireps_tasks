@@ -1,6 +1,5 @@
 import {
   saveDataREDCap,
-  updateBonusState,
   canBeWarned,
   noChoiceWarning,
   kickOut,
@@ -99,7 +98,7 @@ function adjustStimuliPaths(structure, folder) {
 // Message between blocks - saves data and shows outcome summary
 const interBlockMsg = (settings) => {
     // Touch devices have no arrow keys to continue with, so the same screen becomes a
-    // single button. Both variants share the stimulus and the save/bonus bookkeeping.
+    // single button. Both variants share the stimulus and the save.
     if (touchCapable) {
         return {
             type: jsPsychHtmlButtonResponse,
@@ -111,9 +110,7 @@ const interBlockMsg = (settings) => {
                 trialphase: "card_choosing_inter_block",
             },
             on_start: () => {
-                // Save progress and update bonus calculations
                 saveDataREDCap();
-                updateBonusState(settings);
             },
             on_finish: () => {
                 // Reset early stop flag for next block
@@ -137,9 +134,7 @@ const interBlockMsg = (settings) => {
             trialphase: "card_choosing_inter_block",
         },
         on_start: () => {
-            // Save progress and update bonus calculations
             saveDataREDCap();
-            updateBonusState(settings);
         },
         on_finish: () => { 
             // Reset early stop flag for next block

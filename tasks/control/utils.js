@@ -7,7 +7,7 @@ import {
   PREDICT_SEQUENCE_SCREENING 
 } from "./configuration.js"
 
-import { createPreloadTrial, kickOut, fullscreen_prompt, noChoiceWarning, updateState, saveDataREDCap, canBeWarned, updateBonusState } from "@utils/index.js"
+import { createPreloadTrial, kickOut, fullscreen_prompt, noChoiceWarning, updateState, saveDataREDCap, canBeWarned } from "@utils/index.js"
 
 /**
  * Creates preload trial for control task assets
@@ -65,8 +65,6 @@ const controlRating = (settings) => {
         trialphase: "control_controllability"
       },
       on_finish: function (data) {
-        updateState(`control_trial_${jsPsych.evaluateTimelineVariable('trial')}`, false);
-
         // Track warnings for participants who don't respond
         if (data.response === null) {
           var up_to_now = parseInt(jsPsych.data.get().last(1).select('n_warnings').values);
@@ -160,8 +158,6 @@ export function createCoreControlTimeline(settings) {
             data.n_control_trials = n_trials;
             console.log("Trial number: " + n_trials + " (explore)");
 
-            updateState(`control_trial_${jsPsych.evaluateTimelineVariable('trial')}`, false);
-
             // Save data to REDCap every 24 trials
             if (n_trials % 24 === 0) {
               saveDataREDCap();
@@ -251,8 +247,6 @@ export function createCoreControlTimeline(settings) {
             data.n_control_trials = n_trials;
             console.log("Trial number: " + n_trials + " (predict)");
 
-            updateState(`control_trial_${jsPsych.evaluateTimelineVariable('trial')}`, false);
-
             if (n_trials % 24 === 0) {
               saveDataREDCap();
             }
@@ -328,10 +322,6 @@ export function createCoreControlTimeline(settings) {
         const n_trials = jsPsych.data.get().filter([{trialphase: "control_explore"}, {trialphase: "control_predict_homebase"}, {trialphase: "control_reward"}]).count();
         data.n_control_trials = n_trials;
         console.log("Trial number: " + n_trials + " (reward)");
-
-        updateState(`control_trial_${jsPsych.evaluateTimelineVariable('trial')}`, false);
-
-        updateBonusState(settings);
 
         if (n_trials % 24 === 0) {
           saveDataREDCap();

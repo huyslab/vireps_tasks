@@ -435,15 +435,6 @@ export function createPavlovianLotteryTimeline(settings) {
       if (window.simulating) {
         jsPsych.pluginAPI.clickTarget(continueBtn, PREPILT_CONFIG.CONSTANTS.CONTINUE_MESSAGE_DELAY + 50);
       }
-    },
-    on_start: function (trial) {
-      
-      // Update experiment state for resumption capability
-      if (jsPsych.evaluateTimelineVariable('prepilt_trial') < PREPILT_CONFIG.sequence.length) {
-        updateState(`pavlovian_lottery_${jsPsych.evaluateTimelineVariable('prepilt_trial')}`, false);
-      } else {
-        updateState("pavlovian_lottery_last", false);
-      }
     }
   };
 

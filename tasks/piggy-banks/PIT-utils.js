@@ -1,6 +1,6 @@
 import { simulatingWithoutDisplay } from '@utils/index.js';
 // Import functions 
-import { saveDataREDCap, updateBonusState, updateState, showTemporaryWarning, kickOut, fullscreen_prompt, setupTapListener, cleanupTapListener, simulateTap } from '@utils/index.js';
+import { saveDataREDCap, updateState, showTemporaryWarning, kickOut, fullscreen_prompt, setupTapListener, cleanupTapListener, simulateTap } from '@utils/index.js';
 import { lastTaskRow, updatePiggyTails, shakePiggy } from './utils.js';
 import { VIGOUR_PRELOAD_IMAGES } from './vigour-utils.js';
 
@@ -260,7 +260,6 @@ function PITTrial(settings) {
       // Save data at regular intervals and end of task
       if (data.pit_trial_number % (PIT_TRIAL_LIST.length / 3) == 0 || data.pit_trial_number == PIT_TRIAL_LIST.length) {
         saveDataREDCap();
-        updateBonusState(settings);
       }
       
       // Clean up fullscreen event listeners
@@ -314,7 +313,6 @@ export function createPITCoreTimeline(settings) {
     timeline: [{ timeline: PITtrials, name: PIT_MAIN }],
     on_timeline_start: () => {
       if (!resumeFrom) {
-        updateState(`no_resume_10_minutes`);
         updateState(dynamometer ? `dynamometer_pit_task_start` : `pit_task_start`);
       }
       // Running totals start at 0, or carry on from the trials earlier segments finished.

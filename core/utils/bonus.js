@@ -3,31 +3,7 @@
  * Handles bonus computation and payment tracking across different experimental modules
  */
 
-import { postToParent, endExperiment, saveDataREDCap } from "./data-handling.js";
-
-/**
- * Rounds a numeric value to a specified number of decimal places
- * @param {number} value - The number to round
- * @param {number} digits - Number of decimal places (default: 2)
- * @returns {number} The rounded value
- */
-function roundDigits(value, digits = 2) {
-    const multiplier = Math.pow(10, digits);
-    return Math.round(value * multiplier) / multiplier;
-}
-
-/**
- * Creates a deep copy of the session state object
- * @returns {Object} Deep copy of window.session_state
- */
-function deepCopySessionState() {
-    const base = window.session_state || {};
-    const copy = {};
-    for (const key in base) {
-        copy[key] = { ...base[key] };
-    }
-    return copy;
-}
+import { endExperiment, saveDataREDCap } from "./data-handling.js";
 
 /**
  * Computes the total bonus payment for the current task
@@ -75,59 +51,8 @@ function computeTotalBonus(module) {
 }
 
 /**
- * Updates the session state with current task bonus information
- * Sends updated bonus data to parent window via postMessage
- */
-
-function updateBonusState(settings) {
-    // Initialize an updated session state object
-    const updated_session_state_obj = deepCopySessionState();
-
-    // Initialize the task-specific object if it doesn't exist
-    if (!updated_session_state_obj[settings.task_name]) {
-        updated_session_state_obj[settings.task_name] = {
-            earned: 0,
-            min: 0,
-            max: 0
-        };
-    }
-    
-    // Get the previous bonus values from session state for this specific task
-    const prevBonus = {
-        earned: updated_session_state_obj[settings.task_name].earned || 0,
-        min: updated_session_state_obj[settings.task_name].min || 0,
-        max: updated_session_state_obj[settings.task_name].max || 0
-    };
-    console.log(`Last saved bonus for ${settings.task_name}:`, prevBonus);
-
-    // Get task-specific bonus data
-    const taskBonus = settings.__task.computeBonus() || {earned: 0, min: 0, max: 0};
-    
-    // Calculate the new bonus values
-    const newBonus = {
-        earned: prevBonus.earned + taskBonus.earned,
-        min: prevBonus.min + taskBonus.min,
-        max: prevBonus.max + taskBonus.max
-    };
-
-    // Update the task-specific values in the session state
-    updated_session_state_obj[settings.task_name].earned = roundDigits(newBonus.earned);
-    if (settings.task_name !== "reversal") {
-        // For all tasks except reversal, we update the min and max in bonus state
-        updated_session_state_obj[settings.task_name].min = roundDigits(newBonus.min);
-        updated_session_state_obj[settings.task_name].max = roundDigits(newBonus.max);
-    }
-
-    // Send the updated state back to the parent window
-    console.log("To-be-updated bonus:", updated_session_state_obj);
-    postToParent({
-        session_state: JSON.stringify(updated_session_state_obj)
-    });
-}
-
-/**
  * jsPsych trial configuration for displaying bonus payment information
- * Shows final bonus amount and handles bonus state updates
+ * Shows the final bonus and adds it to the data
  */
 function bonusTrial(module) {
     return {
@@ -163,9 +88,6 @@ function bonusTrial(module) {
 
 // Export functions for use in other modules
 export {
-    roundDigits,
-    deepCopySessionState,
     computeTotalBonus,
-    updateBonusState,
     bonusTrial
 };
