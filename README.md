@@ -239,7 +239,8 @@ device** panel shows its state.
   module's tasks, and that file needs the same change. A picture or sound added to a task
   must be requested by its exact path: `images//x.png` loads online but is not in the copy.
 
-See `docs/connectivity-robustness-plan.md` for the wider plan this is part of.
+See `docs/connectivity-robustness-plan.md` for the wider plan this is part of, and
+`docs/tablet-drill.md` for trying it all on a study tablet before participants depend on it.
 
 ## Saving data on a spotty connection
 

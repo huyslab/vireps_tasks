@@ -4,8 +4,10 @@ Status: in progress. Done: A2, A3, A5, A6 and A7 (huyslab/vireps_tasks#29, relea
 1.0.0); B1-B7 (huyslab/vireps_tasks#30, released as 1.1.0, relay deployed 2026-12-14;
 notes under each item). Phase C: Modules 1 and 2 and the Questionnaires module are
 resumable (notes in "Module 1, as built", "Module 2, as built" and "Questionnaires module,
-as built", at the end of phase C), and phase D's tests exist. Next: the field drill on a
-study tablet.
+as built", at the end of phase C), the old RELMED path is gone (C8), and phase D's tests
+exist. A1 and A4 were not built, because A2 and A3 cover them: the offline copy holds every
+file of the site, and a data-collecting session does not start until the copy is complete.
+Left: the drill on a study tablet (`docs/tablet-drill.md`).
 Written 2026-12-11 against branch `claude/task-progress-bar` (`ecb1c46`).
 
 ## Ground rules
@@ -519,6 +521,8 @@ task has a resume contract (`isModuleResumable`). Where the build departs from C
     was cut short (`gap_over_30s`, `hidden_over_30s`, `last_block_interrupted`,
     `changed_since_interruption`) or already done (`measured`, `last_block_finished`,
     `last_trial_finished`).
+  - `rest_of_practice`: a long hide in the people game's practice or quiz, which goes on
+    to block 1.
   - `trial_in_progress`, with `trial`: the trial on screen when the page closed.
   - `element`: a later element left out, because what it rates or needs was cut short.
 - **Legacy (C8).** The squirrel game's `window.last_state` slicing is gone. `resumption.js`
@@ -628,7 +632,9 @@ module. Where the build departs from C1-C8, or from Module 1:
     instead of skipping its instructions.
 - **Legacy (C8).** `core/utils/resumption.js` is gone, with every registry
   `resumptionRules` and the `window.last_state` slicing in the lottery and the shipping
-  game (`control`). The RELMED `postToParent` state messages remain.
+  game (`control`). The RELMED `postToParent` messages went last: the state and
+  `load_successful` messages, the `no_resume` markers, and the bonus sums that existed only
+  to be sent. `updateState(name)` stays: it saves a snapshot at a checkpoint.
 - **Tests.** `validation/unit/resume-plan-module-2.test.js` covers each Module 2 plan and
   dependency. `validation/playwright/data-resumption-module-2.spec.js` interrupts Module 2
   in data-only simulation:
@@ -726,8 +732,9 @@ the resume is offered about 5 s into the 30. When the relay answers again, what 
 collected uploads, and the mock relay checks every signature as the real one does
 (`support/device-relay.js`).
 
-Then a field drill on a study tablet: toggle Wi-Fi during each task, force-stop the app
-mid-block, relaunch from the icon.
+Then a drill on a study tablet, for what a computer cannot show: the installed app, the lock
+screen, Android closing apps, and the grip's Bluetooth. `docs/tablet-drill.md` has the steps,
+what should happen at each, and what the records should hold.
 
 ## Order of work
 
