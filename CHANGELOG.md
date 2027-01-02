@@ -1,3 +1,10 @@
+## [1.5.1](https://github.com/huyslab/vireps_tasks/compare/v1.5.0...v1.5.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* stop sending RELMED messages to a parent page ([0928765](https://github.com/huyslab/vireps_tasks/commit/09287651819f903dbf67fc5ca339141c778650d4))
+
 # [1.5.0](https://github.com/huyslab/vireps_tasks/compare/v1.4.1...v1.5.0) (2026-12-29)
 
 
